@@ -556,12 +556,10 @@ class PRISMAReviewPipeline:
         checkpoint: "dict | None" = None,
         on_checkpoint: "Optional[Callable]" = None,
     ) -> PRISMAReviewResult:
-        # ``assemble_timeout``, ``checkpoint`` and ``on_checkpoint`` were
-        # accepted by an earlier signature variant. They are accepted here
-        # for API compatibility — the body's own resumable-run path uses
-        # the PostgreSQL ``pipeline_checkpoints`` table when ``proto.pg_dsn``
-        # is set, so callers don't need to pass these explicitly.
-        _ = (assemble_timeout, checkpoint, on_checkpoint)  # quiet linters
+        # ``assemble_timeout`` is accepted for API compatibility — the
+        # body uses fixed concurrency budgets internally, so it's
+        # observable but not currently routed downstream.
+        _ = assemble_timeout  # quiet linters
         if not self.deps.api_key:
             raise ValueError(
                 "api_key is required — set OPENROUTER_API_KEY or pass api_key to PRISMAReviewPipeline"
@@ -573,6 +571,40 @@ class PRISMAReviewPipeline:
             self.log(msg)
             if progress_callback:
                 progress_callback(msg)
+
+        # ── Resumable-run state ──
+        # ``_ckpt`` carries already-completed-step payloads (loaded from the
+        # ``checkpoint`` kwarg, populated incrementally by ``_save_ckpt``).
+        # ``_ckpt_step`` is the highest completed step number — every
+        # ``if _ckpt_step >= N`` guard below skips re-running a step that
+        # is already in ``_ckpt``. ``_completed_stages`` is the
+        # database-backed equivalent for the per-article DAG (steps 11–18).
+        _ckpt: dict = checkpoint or {}
+        _ckpt_step: int = _ckpt.get("last_completed_step", 0)
+        _completed_stages: set[str] = set()
+
+        async def _save_ckpt(step: int, extra: dict) -> None:
+            """Best-effort checkpoint persist via the caller's ``on_checkpoint``.
+
+            No-op when ``on_checkpoint`` is None — the run still completes,
+            it just can't be resumed mid-pipeline. Awaitable callbacks are
+            supported.
+            """
+            nonlocal _ckpt, _ckpt_step
+            if on_checkpoint is None:
+                _ckpt_step = step
+                _ckpt = {**_ckpt, **extra, "last_completed_step": step}
+                return
+            import inspect
+            merged = {**_ckpt, **extra, "last_completed_step": step}
+            try:
+                outcome = on_checkpoint(merged)
+                if inspect.isawaitable(outcome):
+                    await outcome
+            except Exception as exc:
+                logger.warning("on_checkpoint(step=%s) failed: %s — continuing.", step, exc)
+            _ckpt = merged
+            _ckpt_step = step
 
         # ── 0. PostgreSQL review-result cache check ──
         pg_store: Optional[CacheStore] = None
@@ -632,10 +664,13 @@ class PRISMAReviewPipeline:
             confirm_callback=confirm_callback,
             max_plan_iterations=max_plan_iterations,
         )
-        strategy = acq.strategy
+        # ``strategy`` and ``all_articles`` were leftover dead bindings from
+        # an earlier inline-discovery shape of ``run()``; the multi-source
+        # fan-out now happens inside ``_fetch_articles`` so the caller only
+        # needs the deduped list, the flat list of queries used, and the
+        # PRISMA flow counts.
         all_search_queries = acq.all_search_queries
         deduped = acq.deduped
-        all_articles = acq.all_articles
         flow = acq.flow
 
         if not deduped:

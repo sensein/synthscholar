@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "synthscholar"
-version = "0.0.5"
+version = "0.0.7"
 description = "SynthScholar — PRISMA 2020 guided multi-agent systems for systematic literature review."
 readme = "README.md"
 license = "Apache-2.0"
