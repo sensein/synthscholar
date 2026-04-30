@@ -114,6 +114,14 @@ def build_model(api_key: str, model_name: str = "anthropic/claude-sonnet-4"):
 SYNTHESIS_BATCH_CHARS = 80_000   # ~25–35 articles per batch in practice
 THEMATIC_BATCH_CHARS = 60_000    # smaller — thematic also includes rubrics + spans
 
+# pydantic-ai output-validation retry budget. Each agent retries up to this
+# many times when the model returns content that fails Pydantic validation
+# of ``output_type``. Bumped from the historical 5 → 10 because complex
+# nested schemas (PrismaReview, ThematicSynthesisResult) can require several
+# self-correction passes on smaller models. Single source of truth so all
+# 23+ Agent constructors stay aligned.
+AGENT_VALIDATION_RETRIES = 10
+
 
 def _chunk_articles_by_budget(
     articles: list,
@@ -229,7 +237,7 @@ Cross-cutting:
 - Populate mesh_terms (canonical MeSH labels) and key_concepts (free-form
   topical anchors) for downstream filters.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="search_strategy",
     defer_model_check=True,
 )
@@ -282,7 +290,7 @@ and relevance_score (0-1).
 
 You MUST return a decision for EVERY article provided.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="screener",
     defer_model_check=True,
 )
@@ -310,7 +318,7 @@ For each domain, provide a judgment (Low, Some concerns, High) with
 supporting justification from the study text.
 Provide an overall judgment and brief summary.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="risk_of_bias",
     defer_model_check=True,
 )
@@ -427,7 +435,7 @@ key findings, effect measures, follow-up duration, and funding.
 Be precise and only report what is stated in the study.
 If information is not available, leave the field empty or "Unknown".
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="data_extractor",
     defer_model_check=True,
 )
@@ -480,7 +488,7 @@ Structured list:
 
 NEVER fabricate data, PMIDs, or quotes. If uncertain, say so.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="synthesizer",
     defer_model_check=True,
 )
@@ -509,7 +517,7 @@ and explanation.
 Provide overall certainty (High, Moderate, Low, Very Low) and a
 plain-language summary.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="grade_assessor",
     defer_model_check=True,
 )
@@ -531,7 +539,7 @@ across included studies. Provide:
 
 Be specific and cite study characteristics.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="bias_summary",
     defer_model_check=True,
 )
@@ -551,7 +559,7 @@ Write the Limitations section for this systematic review. Address:
 5. Review-level limitations (AI-assisted screening)
 Be concise but thorough. 2-3 paragraphs.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="limitations",
     defer_model_check=True,
 )
@@ -582,7 +590,7 @@ Rules:
 - Extract 2-5 spans per article, prioritizing the most relevant
 - Skip articles with no relevant evidence (return empty evidence list)
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="evidence_extractor",
     defer_model_check=True,
 )
@@ -939,7 +947,7 @@ in the custom_fields dict using the question text verbatim as the key and a
 concise extracted answer as the value. Use "Not Reported" when the article does
 not address the question.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="data_charter",
     defer_model_check=True,
 )
@@ -961,7 +969,7 @@ charting data. Generate a six-cell summary:
 
 Keep each cell concise (1-2 sentences) but informative.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="narrative_summarizer",
     defer_model_check=True,
 )
@@ -988,7 +996,7 @@ Then assign overall concern for each domain:
 
 Complete all four domains with item-level ratings and justifications.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="critical_appraiser",
     defer_model_check=True,
 )
@@ -1011,7 +1019,7 @@ Cover these four subsections in order:
 Style: past tense for completed work; present for established knowledge. First person plural.
 End with the numbered RQ list.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="introduction_writer",
     defer_model_check=True,
 )
@@ -1043,7 +1051,7 @@ Requirements:
 - Summarise what the evidence shows, its certainty level, and key gaps.
 - Close with one forward-looking sentence on priority future research.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="conclusions_writer",
     defer_model_check=True,
 )
@@ -1077,7 +1085,7 @@ Follow the PRISMA-Abstract 12-item checklist. Use these exact labelled sub-headi
 
 Total: ≤300 words. Do not cite individual papers by name.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="abstract_writer",
     defer_model_check=True,
 )
@@ -1622,7 +1630,7 @@ Produce exactly these five fields as coherent prose paragraphs (no bullet points
 
 Do not fabricate statistics or citations not provided in the context.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="abstract_section",
     defer_model_check=True,
 )
@@ -1675,7 +1683,7 @@ Produce exactly these four fields as coherent prose paragraphs:
 
 Style: past tense for completed work; present for established knowledge.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="introduction_section",
     defer_model_check=True,
 )
@@ -1725,7 +1733,7 @@ Additionally, based on the output_style instruction at the end of the context:
 
 Do NOT fabricate source_id values. Use only the IDs present in the article list.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="thematic_synthesis",
     defer_model_check=True,
 )
@@ -1950,7 +1958,7 @@ Produce exactly these five fields as coherent prose paragraphs:
 - implications: three distinct implications — clinical, policy, and research (each a complete sentence)
 - limitations: methodological and evidence limitations from the provided limitations text and themes
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="discussion_section",
     defer_model_check=True,
 )
@@ -1994,7 +2002,7 @@ Produce exactly these three fields as coherent prose paragraphs:
 
 Do not introduce new claims not supported by the provided themes. Do not overstate certainty.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="conclusion_section",
     defer_model_check=True,
 )
@@ -2035,7 +2043,7 @@ Produce these three fields — set to null if data is insufficient or unavailabl
 
 IMPORTANT: Do NOT fabricate numeric values. Only report what is directly derivable from the provided data.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="quantitative_analysis",
     defer_model_check=True,
 )
@@ -2369,7 +2377,7 @@ Rules:
 - consensus_text should read as coherent prose, not a list.
 - divergences list may be empty if models substantially agree.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="consensus_synthesis",
     defer_model_check=True,
 )
@@ -2423,7 +2431,7 @@ Your task: merge them into one coherent, deduplicated narrative synthesis that:
 Return the merged text in synthesis_text. Length should reflect the total evidence,
 not just one chunk.
 """,
-    retries=5,
+    retries=AGENT_VALIDATION_RETRIES,
     name="synthesis_merge",
     defer_model_check=True,
 )

@@ -606,6 +606,29 @@ class PRISMAReviewPipeline:
             _ckpt = merged
             _ckpt_step = step
 
+        # ── Provenance collector ──
+        # Created here so the per-article DAG and ``_fetch_articles`` can
+        # write into the same collector via ``self.deps.provenance``. The
+        # final result is stamped at the end of ``run()`` and the trail is
+        # persisted to ``review_telemetry`` (when migration 005 is applied).
+        provenance = ProvenanceCollector()
+        provenance.run_configuration = build_run_configuration(
+            protocol=proto,
+            review_id=proto.review_id or "",
+            model_name=self.model_name,
+            pipeline_kwargs={
+                "auto_confirm": auto_confirm,
+                "max_plan_iterations": max_plan_iterations,
+                "output_synthesis_style": output_synthesis_style,
+                "assemble_timeout": assemble_timeout,
+                "data_items": data_items,
+                "max_per_query": self.max_per_query,
+                "related_depth": self.related_depth,
+                "biorxiv_days": self.biorxiv_days,
+            },
+        )
+        self.deps.provenance = provenance
+
         # ── 0. PostgreSQL review-result cache check ──
         pg_store: Optional[CacheStore] = None
         art_store: Optional[ArticleStore] = None

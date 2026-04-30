@@ -554,7 +554,15 @@ class BaseOAProvider(ABC):
     def __init__(self, email: Optional[str] = None, api_key: Optional[str] = None):
         self.email = email
         self.api_key = api_key
-        self._session = httpx.Client(timeout=self.timeout)
+        # ``follow_redirects=True`` is essential — several OA providers
+        # 301-redirect from their historical http URLs to https (arXiv
+        # being the most prominent), and httpx.Client defaults to NOT
+        # following redirects. Without this every provider that ever
+        # changes URLs surfaces as a hard error during search.
+        self._session = httpx.Client(
+            timeout=self.timeout,
+            follow_redirects=True,
+        )
         self._session.headers.update({
             "User-Agent": f"SynthScholar/1.0 (mailto:{email or NCBI_EMAIL})"
         })
@@ -893,7 +901,7 @@ class SemanticScholarProvider(BaseOAProvider):
 class ArxivProvider(BaseOAProvider):
     """arXiv API (Atom XML via feedparser)."""
     name = "arxiv"
-    BASE = "http://export.arxiv.org/api/query"
+    BASE = "https://export.arxiv.org/api/query"
     rate_limit_sec = 3.0
 
     def search(self, query: str, limit: int = 25) -> List[Publication]:
