@@ -813,6 +813,154 @@ markdown = to_per_group_markdown(result)   # empty string when no analysis was r
 
 `run_per_disorder_synthesis` remains as a back-compat shim (emit-only synthesis, no Q&A), and the question lists work case-insensitively against bucket labels — so `per_group_questions={"DEPRESSION": [...]}` matches the `Depression` bucket. Per-bucket synthesis + each question call run concurrently, so adding more groups or questions widens the parallel fan-out rather than serialising LLM calls.
 
+#### Specifying disorder-specific (or any group-specific) questions
+
+Three field types on `ReviewProtocol` cover every case:
+
+| Field | Type | Purpose |
+|---|---|---|
+| `grouping_dimension` | `str` | Which `DataChartingRubric` attribute to bucket on. Default `"disorder_cohort"`. Use `"study_design"`, `"country_region"`, `"task_type"`, `"primary_focus"`, etc. for non-disorder splits. |
+| `default_group_questions` | `list[str]` | Questions asked of **every** bucket that has no entry in `per_group_questions`. Cap: 10. |
+| `per_group_questions` | `dict[str, list[str]]` | **Per-group overrides**, keyed by bucket label (case-insensitive match — `"DEPRESSION"` matches `Depression`). Cap: 10 per group. |
+
+**1. CLI** (one-shot review):
+
+```bash
+synthscholar \
+  --title "Speech biomarkers across neurodegenerative and psychiatric disorders" \
+  --inclusion "..." --exclusion "..." \
+  --group-by disorder_cohort \
+  --default-group-question "What sample size range is reported?" \
+  --default-group-question "What features distinguish this group from controls?" \
+  --group-question Depression           "What severity scales are reported (PHQ-9, HAM-D, BDI)?" \
+  --group-question Depression           "What treatment durations are studied?" \
+  --group-question "Parkinson's disease" "What motor-symptom scales are used (UPDRS, H&Y)?" \
+  --group-question "Parkinson's disease" "What speech tasks are most discriminative?" \
+  --group-question Epilepsy             "What seizure-detection methods are reported?" \
+  --auto --export md json
+```
+
+`--default-group-question` is repeatable and applies to every bucket not explicitly listed under `--group-question`. `--group-question` takes a `LABEL QUESTION` pair and is repeatable; multiple uses with the same `LABEL` stack into that group's question list. Labels match bucket names case-insensitively, so `--group-question DEPRESSION ...` would also match a `Depression` bucket.
+
+**2. Python protocol** (most direct):
+
+```python
+from synthscholar.models import ReviewProtocol
+
+protocol = ReviewProtocol(
+    title="Speech biomarkers across neurodegenerative and psychiatric disorders",
+    grouping_dimension="disorder_cohort",
+    default_group_questions=[
+        "What sample size range is reported?",
+        "What features distinguish this group from controls?",
+    ],
+    per_group_questions={
+        "Depression": [
+            "What severity scales are reported (PHQ-9, HAM-D, BDI)?",
+            "What treatment durations are studied?",
+        ],
+        "Parkinson's disease": [
+            "What motor-symptom scales are used (UPDRS, H&Y)?",
+            "What speech tasks are most discriminative?",
+        ],
+        "Epilepsy": [
+            "What seizure-detection methods are reported?",
+        ],
+    },
+    inclusion_criteria="...",
+    exclusion_criteria="...",
+)
+```
+
+Buckets not listed in `per_group_questions` (e.g. an unexpected `"Schizophrenia"` cohort that the rubrics produced) automatically fall back to `default_group_questions`. Buckets with empty rubric attributes count toward `unlabeled_count` and are skipped from analysis.
+
+**3. JSON protocol file** (if you load `ReviewProtocol` from a config file):
+
+```json
+{
+  "title": "Speech biomarkers across neurodegenerative and psychiatric disorders",
+  "grouping_dimension": "disorder_cohort",
+  "default_group_questions": [
+    "What sample size range is reported?",
+    "What features distinguish this group from controls?"
+  ],
+  "per_group_questions": {
+    "Depression": [
+      "What severity scales are reported (PHQ-9, HAM-D, BDI)?",
+      "What treatment durations are studied?"
+    ],
+    "Parkinson's disease": [
+      "What motor-symptom scales are used (UPDRS, H&Y)?"
+    ],
+    "Epilepsy": [
+      "What seizure-detection methods are reported?"
+    ]
+  },
+  "inclusion_criteria": "...",
+  "exclusion_criteria": "..."
+}
+```
+
+Load via `ReviewProtocol.model_validate_json(text)` — the 10-question cap fires at validation time, so a malformed config errors out before the pipeline starts.
+
+**4. FastAPI request** (for service clients):
+
+```bash
+curl -X POST https://api.example.com/review \
+  -H "Content-Type: application/json" \
+  -d '{
+    "protocol": {
+      "title": "Speech biomarkers...",
+      "grouping_dimension": "disorder_cohort",
+      "default_group_questions": ["What sample sizes?", "What features?"],
+      "per_group_questions": {
+        "Depression": ["What severity scales?", "What treatment durations?"],
+        "Epilepsy": ["What seizure-detection methods?"]
+      },
+      "inclusion_criteria": "...",
+      "exclusion_criteria": "..."
+    }
+  }'
+```
+
+The response carries `per_group_analysis.groups[*].answers` with one `{question, answer, supporting_pmids, caveats}` entry per question per disorder bucket.
+
+**What comes back**:
+
+```python
+# After pipeline.run()
+for g in result.per_group_analysis.groups:
+    print(f"\n=== {g.label} (n={g.n_studies}) ===")
+    print(g.summary.aggregate_finding)
+    for qa in g.answers:
+        print(f"\nQ: {qa.question}")
+        print(f"A: {qa.answer}")
+        if qa.supporting_pmids:
+            print(f"   sources: {', '.join(qa.supporting_pmids)}")
+```
+
+```
+=== Depression (n=16) ===
+Sixteen studies span PHQ-9 / HAM-D administration in clinical and community
+samples (n range 24–820); top features were spectral irregularity (jitter,
+shimmer) and pause variability.
+
+Q: What severity scales are reported (PHQ-9, HAM-D, BDI)?
+A: PHQ-9 in 11 studies (n=2840), HAM-D-17 in 4 studies (n=412), BDI-II in 1
+   study (n=180). Of these, only 3 reported scale-anchored cut-offs.
+   sources: 12345678, 23456789, 34567890
+
+Q: What treatment durations are studied?
+A: Insufficient evidence — only 2 of 16 studies report a treatment-duration
+   axis (12 weeks and 6 months); the rest are cross-sectional snapshots.
+   sources: 23456789, 34567890
+
+=== Parkinson's disease (n=8) ===
+...
+```
+
+Use `to_per_group_markdown(result)` to render only the per-disorder panel for UI tabs without dragging in the whole PRISMA paper.
+
 ---  
 
  

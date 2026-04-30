@@ -65,6 +65,14 @@ def build_protocol_from_args(args: argparse.Namespace) -> ReviewProtocol:
     """Build ReviewProtocol from CLI arguments."""
     # Postgres caching: CLI flag wins, otherwise env var, otherwise empty (disabled).
     pg_dsn = args.pg_dsn or os.environ.get("PRISMA_PG_DSN", "")
+
+    # Per-group analysis: collapse repeated --group-question LABEL QUESTION
+    # pairs into a single dict[label, list[questions]]. Same label can appear
+    # multiple times to stack questions for that group.
+    per_group_questions: dict[str, list[str]] = {}
+    for label, question in getattr(args, "group_question", []) or []:
+        per_group_questions.setdefault(label, []).append(question)
+
     return ReviewProtocol(
         title=args.title,
         objective=args.objective or args.title,
@@ -86,6 +94,9 @@ def build_protocol_from_args(args: argparse.Namespace) -> ReviewProtocol:
         force_refresh=args.force_refresh,
         cache_threshold=args.cache_threshold,
         cache_ttl_days=args.cache_ttl_days,
+        grouping_dimension=getattr(args, "group_by", "disorder_cohort"),
+        default_group_questions=getattr(args, "default_group_question", []) or [],
+        per_group_questions=per_group_questions,
     )
 
 
@@ -410,6 +421,28 @@ Examples:
     parser.add_argument("--rob-tool", type=str, default="RoB 2",
                         choices=ROB_TOOL_CHOICES,
                         help="Risk of bias assessment tool")
+
+    # Per-group analysis (synthesis + Q&A per bucket)
+    parser.add_argument("--group-by", type=str, default="disorder_cohort",
+                        metavar="ATTR",
+                        help=("DataChartingRubric attribute used to bucket the "
+                              "included corpus (default: disorder_cohort). "
+                              "Use 'study_design', 'country_region', "
+                              "'task_type', etc. for non-disorder splits."))
+    parser.add_argument("--default-group-question", action="append", default=[],
+                        metavar="QUESTION",
+                        help=("Question asked of every group that has no "
+                              "--group-question override. Repeatable. "
+                              "Example: --default-group-question 'What sample "
+                              "sizes are reported?'. Hard-capped at 10."))
+    parser.add_argument("--group-question", action="append", default=[],
+                        nargs=2, metavar=("LABEL", "QUESTION"),
+                        help=("Per-group question override. "
+                              "LABEL matches a bucket label (case-insensitive). "
+                              "Repeatable; multiple uses for the same LABEL "
+                              "stack as that group's question list. "
+                              "Example: --group-question Depression 'What "
+                              "severity scales are used?'. Cap: 10 per group."))
 
     # Pipeline options
     parser.add_argument("--no-cache", action="store_true",
