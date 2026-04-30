@@ -74,6 +74,7 @@ from .clients import (
     BioRxivClient,
     MedRxivClient,
     FullTextResolver,
+    OAFetcher,
 )
 from .evidence import extract_evidence
 from .provenance import (
@@ -459,6 +460,13 @@ class PRISMAReviewPipeline:
         self.full_text_resolver = FullTextResolver(
             email=email, api_keys=api_keys, cache=self.cache,
         )
+        # Multi-source OA discovery: wraps Europe PMC, OpenAlex, CrossRef,
+        # DOAJ, Semantic Scholar, arXiv, and CORE behind a unified surface.
+        # Providers without required keys (e.g. CORE_API_KEY) are skipped
+        # silently at search time — see ``BaseOAProvider`` behaviour.
+        self.oa_fetcher = OAFetcher(
+            email=email, api_keys=api_keys, cache=self.cache,
+        )
         self.protocol = protocol or ReviewProtocol()
         self.max_per_query = max_per_query
         self.related_depth = related_depth
@@ -775,6 +783,60 @@ class PRISMAReviewPipeline:
                     seed_pmids=[], new_pmids=_new,
                     dur_ms=(_time.monotonic() - _t0) * 1000.0,
                 )
+
+        # ── 3b. Multi-source OA discovery ──
+        # Fan out the LLM's per-provider tuned queries across the remaining
+        # OAFetcher providers in parallel (one task per provider). Each
+        # provider's search is sync-blocking under the hood, so we wrap with
+        # asyncio.to_thread. Providers with empty query lists, missing API
+        # keys, or names not in proto.databases are skipped.
+        _oa_provider_specs: list[tuple[str, str, list[str]]] = [
+            # (provider_key, db_label_for_tally, queries_for_this_provider)
+            ("europe_pmc",       "europe_pmc",       strategy.europe_pmc_queries),
+            ("openalex",         "openalex",         strategy.openalex_queries),
+            ("crossref",         "crossref",         strategy.crossref_queries),
+            ("doaj",             "doaj",             strategy.doaj_queries),
+            ("semantic_scholar", "semantic_scholar", strategy.semantic_scholar_queries),
+            ("arxiv",            "arxiv",            strategy.arxiv_queries),
+            ("core",             "core",             strategy.core_queries),
+        ]
+
+        async def _fanout_provider(provider_key: str, db_label: str,
+                                   queries: list[str]) -> None:
+            if provider_key not in proto.databases or not queries:
+                return
+            provider = self.oa_fetcher.providers.get(provider_key)
+            if provider is None:
+                return
+            for q in queries:
+                up(f"{db_label} search: {q[:60]}...")
+                _t0 = _time.monotonic()
+                try:
+                    pubs = await asyncio.to_thread(
+                        provider.search, q, self.max_per_query,
+                    )
+                except Exception as exc:  # network / auth / quota — log + continue
+                    up(f"  {db_label} skipped: {exc}")
+                    continue
+                arts = [pub.to_article() for pub in pubs]
+                # Force the canonical source label so per-DB tally buckets cleanly.
+                for a in arts:
+                    a.source = db_label
+                new = [a.pmid for a in arts if a.pmid not in all_articles]
+                for a in arts:
+                    if a.pmid not in all_articles:
+                        all_articles[a.pmid] = a
+                up(f"  Found {len(arts)} articles ({len(new)} new)")
+                _record_search(
+                    kind="initial_query", db=db_label, query=q,
+                    seed_pmids=[], new_pmids=new,
+                    dur_ms=(_time.monotonic() - _t0) * 1000.0,
+                )
+
+        await asyncio.gather(*(
+            _fanout_provider(*spec) for spec in _oa_provider_specs
+        ))
+        _apply_per_db_tally(flow, all_articles)
 
         # ── 4. Related articles ──
         pm_pmids = [
@@ -1684,6 +1746,46 @@ class PRISMAReviewPipeline:
                     if a.pmid not in all_articles:
                         all_articles[a.pmid] = a
                 up(f"  Found {len(bx_arts)} preprints")
+        _apply_per_db_tally(flow, all_articles)
+
+        # 3b. Multi-source OA discovery (parallel fan-out)
+        _oa_provider_specs: list[tuple[str, str, list[str]]] = [
+            ("europe_pmc",       "europe_pmc",       strategy.europe_pmc_queries),
+            ("openalex",         "openalex",         strategy.openalex_queries),
+            ("crossref",         "crossref",         strategy.crossref_queries),
+            ("doaj",             "doaj",             strategy.doaj_queries),
+            ("semantic_scholar", "semantic_scholar", strategy.semantic_scholar_queries),
+            ("arxiv",            "arxiv",            strategy.arxiv_queries),
+            ("core",             "core",             strategy.core_queries),
+        ]
+
+        async def _fanout_provider(provider_key: str, db_label: str,
+                                   queries: list[str]) -> None:
+            if provider_key not in proto.databases or not queries:
+                return
+            provider = self.oa_fetcher.providers.get(provider_key)
+            if provider is None:
+                return
+            for q in queries:
+                up(f"{db_label} search: {q[:60]}...")
+                try:
+                    pubs = await asyncio.to_thread(
+                        provider.search, q, self.max_per_query,
+                    )
+                except Exception as exc:
+                    up(f"  {db_label} skipped: {exc}")
+                    continue
+                arts = [pub.to_article() for pub in pubs]
+                for a in arts:
+                    a.source = db_label
+                for a in arts:
+                    if a.pmid not in all_articles:
+                        all_articles[a.pmid] = a
+                up(f"  Found {len(arts)} articles")
+
+        await asyncio.gather(*(
+            _fanout_provider(*spec) for spec in _oa_provider_specs
+        ))
         _apply_per_db_tally(flow, all_articles)
 
         # 4. Related articles

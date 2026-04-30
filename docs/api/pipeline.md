@@ -133,9 +133,10 @@ After the per-article DAG completes, the synthesis layer runs:
 
 | # | Step | Concurrency |
 |---|---|---|
-| 1 | Search Strategy (LLM) | sync |
+| 1 | Search Strategy (LLM emits per-provider tuned query lists for all 10 providers) | sync |
 | 2 | PubMed search | sequential per query |
 | 3 | bioRxiv / medRxiv search | sequential per query |
+| 3b | Multi-source OA discovery — Europe PMC, OpenAlex, CrossRef, DOAJ, Semantic Scholar, arXiv, CORE | **parallel across providers**, sequential per query within a provider |
 | 4 | Related-articles expansion | sequential per hop |
 | 5 | Multi-hop citation navigation | sequential per hop |
 | 6 | Deduplication | in-memory |
@@ -161,7 +162,7 @@ After the per-article DAG completes, the synthesis layer runs:
 | `db_medrxiv` | Articles from medRxiv preprint search | `Article.source == "medrxiv"` |
 | `db_related` | Added via PubMed related-articles expansion | `Article.source.startswith("related_")` |
 | `db_hops` | Added via citation-hop navigation | `Article.source.startswith("hop_")` |
-| `db_other_sources: dict[str, int]` | Any provider not in the named set (Europe PMC, OpenAlex, CrossRef, DOAJ, Semantic Scholar, …) keyed by source name | All other non-empty `Article.source` values |
+| `db_other_sources: dict[str, int]` | OA-provider fan-out tally, keyed by canonical source name. After step 3b you'll typically see entries for `europe_pmc`, `openalex`, `crossref`, `doaj`, `semantic_scholar`, `arxiv`, `core` — empty when the LLM emitted no queries for that provider or its API key was missing. | `Article.source` ∈ `{europe_pmc, openalex, crossref, doaj, semantic_scholar, arxiv, core, …}` |
 | `total_identified` | Sum of all per-DB buckets after dedup | — |
 
 **Per-publication source provenance** lives on each [`Article.source`](models.md). For included studies, the same information is duplicated more formally on [`DataChartingRubric.database_retrieved`](models.md) (Section A) and [`SourceMetadata.database_retrieved_from`](models.md), and the full search trail is on [`result.search_iterations`](../guides/provenance.md) (one record per query / citation hop / related-articles round, with `database`, `query`, `seed_pmids`, `new_pmids`, `cumulative_count`, `duration_ms`).

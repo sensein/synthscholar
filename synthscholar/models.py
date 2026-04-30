@@ -216,9 +216,28 @@ class BatchEvidenceExtraction(BaseModel):
 # ────────────────── LLM Structured Output Models ──────────────────────
 
 class SearchStrategy(BaseModel):
-    """LLM-generated search strategy."""
+    """LLM-generated search strategy.
+
+    Each ``*_queries`` list is tuned to its target provider's syntax. The LLM
+    may emit an empty list when a provider is unlikely to add coverage for the
+    review's topic (e.g. arXiv for a clinical drug-trial review). medRxiv
+    reuses ``biorxiv_queries`` since both share the bioRxiv API surface.
+    Unpaywall is a DOI-only resolver and is not searched, so it has no list.
+    """
+    # Core biomedical / preprint sources (existing)
     pubmed_queries: list[str] = Field(default_factory=list)
     biorxiv_queries: list[str] = Field(default_factory=list)
+
+    # Open-access multi-source providers (new — fan out by default)
+    europe_pmc_queries: list[str] = Field(default_factory=list)
+    openalex_queries: list[str] = Field(default_factory=list)
+    crossref_queries: list[str] = Field(default_factory=list)
+    doaj_queries: list[str] = Field(default_factory=list)
+    semantic_scholar_queries: list[str] = Field(default_factory=list)
+    arxiv_queries: list[str] = Field(default_factory=list)
+    core_queries: list[str] = Field(default_factory=list)
+
+    # Reference vocabulary (used by both LLM and downstream filters)
     mesh_terms: list[str] = Field(default_factory=list)
     key_concepts: list[str] = Field(default_factory=list)
     rationale: str = ""
@@ -307,7 +326,19 @@ class ReviewProtocol(BaseModel):
     pico_outcome: str = ""
     inclusion_criteria: str = ""
     exclusion_criteria: str = ""
-    databases: list[str] = Field(default_factory=lambda: ["PubMed", "bioRxiv"])
+    databases: list[str] = Field(
+        default_factory=lambda: [
+            "PubMed", "bioRxiv", "medRxiv",
+            "europe_pmc", "openalex", "crossref", "doaj",
+            "semantic_scholar", "arxiv", "core",
+        ],
+        description=(
+            "Discovery providers to fan out across. PubMed/bioRxiv/medRxiv use "
+            "their dedicated clients; the remaining seven flow through "
+            "OAFetcher's per-provider search. Providers requiring an absent "
+            "API key (e.g. core) are silently skipped at runtime."
+        ),
+    )
     date_range_start: str = ""
     date_range_end: str = ""
     max_hops: int = 10

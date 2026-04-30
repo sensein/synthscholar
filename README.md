@@ -9,7 +9,7 @@ A multi-agent system for automated, PRISMA-2020-guided systematic literature rev
 ## What's included  
   
 - **PRISMA 2020 pipeline** — 18 async steps and 16 specialised pydantic-ai agents, from search-strategy generation through two-stage screening, evidence extraction, RoB, data charting, critical appraisal, narrative rows, grounded synthesis, GRADE (per outcome, run concurrently), and a structured abstract with PRISMA flow counts.  
-- **Multi-source OA discovery** — built-in providers for PubMed, bioRxiv, medRxiv, Europe PMC, OpenAlex, CrossRef, DOAJ, Semantic Scholar, arXiv, CORE, and Unpaywall.  
+- **Multi-source OA discovery (default fan-out)** — every review run dispatches **per-provider tuned queries** in parallel across 10 providers: PubMed (MeSH + field tags), bioRxiv / medRxiv (free-text), Europe PMC (Lucene + EuPMC tags), OpenAlex, CrossRef, DOAJ, Semantic Scholar, arXiv (with `cat:` / `ti:` operators), and CORE. The search-strategy agent emits a separate query list for each provider so PubMed gets MeSH-anchored Boolean queries while bioRxiv gets free-text — empty lists are encouraged when a provider would just add noise. Unpaywall stays as a DOI-only full-text resolver. Providers without an API key (e.g. CORE) are silently skipped. Per-database identification numbers land on `result.flow.db_*` (named buckets) and `result.flow.db_other_sources` (the OA providers).  
 - **Full-text resolver chain** — for each included article, tries PMC OA → Europe PMC OA-XML → preprint PDF (canonical `{doi}v{N}.full.pdf`, Cloudflare-aware) → DOI resolvers (Unpaywall → OpenAlex → Semantic Scholar) and parses any reachable PDF with [PyMuPDF](https://pymupdf.readthedocs.io/).  
 - **Source grounding** — every evidence span is fuzzy-matched back to its source article; ungrounded text is dropped.  
 - **Process provenance** — every result records its full configuration (presence-only env-var capture, never values), every plan iteration with operator feedback, every search query / citation hop, and one-line tool-call summaries plus token / latency telemetry per LLM call. Each step is tagged with its iteration mode (zero-shot vs `iterative_with_human_feedback` / `iterative_with_fallback` / `hierarchical_reduce` / etc.). See the [Provenance guide](https://github.com/sensein/synthscholar/blob/main/docs/guides/provenance.md).  
@@ -152,8 +152,10 @@ f = result.flow
 print(f"PubMed={f.db_pubmed} bioRxiv={f.db_biorxiv} medRxiv={f.db_medrxiv} "  
  f"related={f.db_related} hops={f.db_hops} other={f.db_other_sources}")  
 # Per-publication source provenance — every Article carries the database it  
-# was identified from ("pubmed_search", "biorxiv", "medrxiv", "related_{N}",  
-# "hop_{N}", or an OA-provider name when MultiSourceManager is wired in).  
+# was identified from. Possible values: "pubmed_search", "biorxiv", "medrxiv",  
+# "related_{N}", "hop_{N}", or one of the OA-provider names that ship in the  
+# default fan-out: "europe_pmc", "openalex", "crossref", "doaj",  
+# "semantic_scholar", "arxiv", "core".  
 for art in result.included_articles[:3]:  
  print(f"  {art.pmid} ← {art.source}")  
 ```  

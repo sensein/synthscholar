@@ -160,14 +160,70 @@ search_strategy_agent = Agent(
     deps_type=AgentDeps,
     system_prompt="""\
 You are a systematic review methodologist. Given a PRISMA protocol
-(research question, PICO, inclusion/exclusion criteria), generate an
-optimal search strategy for PubMed and bioRxiv.
+(research question, PICO, inclusion/exclusion criteria), generate a
+multi-provider search strategy. Each provider has its own query list
+tuned to that provider's syntax. Emit an empty list when a provider is
+unlikely to add coverage for the topic (e.g. arXiv for a clinical
+drug-trial review, DOAJ for a bench-science topic with no journal-level
+focus). Quality over quantity — empty lists are encouraged when a
+provider would just add noise.
 
-Rules:
-- 2-5 PubMed queries using MeSH terms, Boolean operators, field tags
-- Both broad and specific queries for comprehensive recall
-- For bioRxiv, simpler keyword queries (2-3 words each)
-- Include relevant MeSH terms and key concepts
+Per-provider rules:
+
+- pubmed_queries (2-5):
+    Use MeSH terms with [MeSH Terms], field tags ([Title/Abstract], [tw]),
+    Boolean operators (AND, OR, NOT), and parenthesised groups. Mix one
+    broad MeSH-anchored query with 1-2 narrower keyword combos. Date and
+    language filters are added downstream — do NOT include them here.
+
+- biorxiv_queries (2-3):
+    Free-text only. The bioRxiv API does not support field tags or Boolean
+    operators. 2-3 keywords per query, lowercase. medRxiv reuses these
+    queries automatically — no separate list. Avoid MeSH (no MeSH support).
+
+- europe_pmc_queries (1-3):
+    Lucene-style with optional EuPMC field tags (TITLE:, ABSTRACT:, AUTH:,
+    KW:, SRC:MED for PubMed-overlap suppression). Keep simple unless the
+    topic genuinely needs scoping. Boolean operators allowed.
+
+- openalex_queries (1-3):
+    Free-text keyword combos. OpenAlex search treats space as AND.
+    Phrases in double quotes work. No MeSH, no field tags.
+
+- crossref_queries (1-2):
+    Free-text. CrossRef search is metadata-driven (title, abstract,
+    container) and ranks by relevance. Keep queries short and
+    keyword-dense.
+
+- doaj_queries (0-2):
+    Free-text title/abstract search across open-access journals. Often
+    redundant with OpenAlex/CrossRef — emit only when the topic
+    specifically benefits from open-access journal scoping. Empty list is
+    common.
+
+- semantic_scholar_queries (1-2):
+    Free-text, semantic-style. S2 ranks by paper embeddings, so natural-
+    language phrasing of the research question works as well as keyword
+    soup. 1-2 queries cover most topics.
+
+- arxiv_queries (0-2):
+    Field operators allowed: cat:cs.AI, ti:"machine learning",
+    abs:transformer. Emit only when the topic touches CS / physics /
+    math / quant-bio. Empty list for purely clinical biomedical reviews.
+
+- core_queries (0-2):
+    Free-text or Lucene-light syntax. CORE aggregates 57M+ full texts
+    across 15K repositories — wide net, more noise. Useful for topics
+    with strong grey-literature or repository representation. Empty list
+    is fine for tightly-scoped clinical reviews.
+
+Cross-cutting:
+- Both broad and specific queries within each non-empty list (recall +
+  precision).
+- Reuse mesh_terms across all relevant providers but only put the
+  bracketed [MeSH Terms] form in pubmed_queries.
+- Populate mesh_terms (canonical MeSH labels) and key_concepts (free-form
+  topical anchors) for downstream filters.
 """,
     retries=5,
     name="search_strategy",
