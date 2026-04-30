@@ -108,6 +108,7 @@ from .agents import (
     run_discussion_section,
     run_conclusion_section,
     run_quantitative_analysis,
+    run_per_group_analysis,
     default_charting_template,
     default_appraisal_config,
 )
@@ -1411,6 +1412,39 @@ class PRISMAReviewPipeline:
                 "ft_included": [a.model_dump() for a in ft_included],
             })
 
+        # ── 15b. Per-group analysis (synthesis + Q&A per bucket) ──
+        # Runs whenever the protocol declares a grouping_dimension and the
+        # included corpus has rubrics that carry that attribute. Empty
+        # default + per_group questions = synthesis-only (mirrors the old
+        # per-disorder behaviour). Per-group calls are concurrent inside
+        # ``run_per_group_analysis`` so adding this step costs roughly
+        # ``max(group)`` rather than ``sum(groups)``.
+        per_group_analysis = None
+        if (
+            data_charting_rubrics
+            and getattr(proto, "grouping_dimension", "")
+            and hasattr(data_charting_rubrics[0], proto.grouping_dimension)
+        ):
+            up(
+                f"Per-group analysis: bucketing by {proto.grouping_dimension}"
+                + (f" with {len(proto.default_group_questions)} default questions"
+                   if proto.default_group_questions else " (synthesis-only)")
+            )
+            try:
+                per_group_analysis = await run_per_group_analysis(
+                    ft_included, data_charting_rubrics, self.deps,
+                    dimension=proto.grouping_dimension,
+                    default_questions=proto.default_group_questions,
+                    per_group_questions=proto.per_group_questions,
+                    topic=proto.question or proto.title,
+                )
+                up(
+                    f"  {per_group_analysis.n_groups} groups synthesised"
+                    f" ({per_group_analysis.unlabeled_count} unlabeled)"
+                )
+            except Exception as exc:  # don't block the rest of the pipeline
+                up(f"  Per-group analysis skipped: {exc}")
+
         # ── 16. Grounded synthesis (LLM agent, chunked for large reviews) ──
         synthesis = ""
         if _ckpt_step >= 16:
@@ -1577,6 +1611,7 @@ class PRISMAReviewPipeline:
             introduction_text=introduction_text,
             conclusions_text=conclusions_text,
             structured_appraisal_results=critical_appraisal_results,
+            per_group_analysis=per_group_analysis,
         )
         final_result.quality_checklist = build_quality_checklist(final_result)
 

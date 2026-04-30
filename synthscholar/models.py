@@ -365,6 +365,52 @@ class ReviewProtocol(BaseModel):
             "Example: ['What sequencing method was used?', 'Which diversity index was reported?']"
         ),
     )
+    # ── Per-group analysis configuration ────────────────────────────────────
+    # Bucket the included corpus by a DataChartingRubric attribute and run a
+    # per-bucket synthesis + Q&A pass. Empty default_group_questions / empty
+    # per_group_questions = synthesis-only (the existing per-disorder
+    # behaviour). The dimension is a single rubric attribute name today;
+    # nested grouping (multiple dimensions) is reserved as a future field.
+    grouping_dimension: str = Field(
+        default="disorder_cohort",
+        description=(
+            "DataChartingRubric attribute name used for bucketing during per-group analysis. "
+            "Common values: 'disorder_cohort', 'study_design', 'country_region', "
+            "'primary_focus', 'task_type'. Any rubric attribute with string-typed values "
+            "is valid. The bucketing step is case-insensitive and whitespace-collapsed."
+        ),
+    )
+    default_group_questions: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Plain-English questions answered for every group that doesn't have entries in "
+            "per_group_questions. Capped at 10 questions to keep per-bucket LLM cost bounded."
+        ),
+    )
+    per_group_questions: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description=(
+            "Per-group question overrides keyed by group label (case-insensitive match against "
+            "the bucket label). Each group's question list is also capped at 10. Groups not "
+            "listed here fall back to default_group_questions."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _cap_group_questions(self) -> "ReviewProtocol":
+        if len(self.default_group_questions) > 10:
+            raise ValueError(
+                "default_group_questions: max 10 questions per group "
+                f"(got {len(self.default_group_questions)})"
+            )
+        for label, qs in self.per_group_questions.items():
+            if len(qs) > 10:
+                raise ValueError(
+                    f"per_group_questions[{label!r}]: max 10 questions per group "
+                    f"(got {len(qs)})"
+                )
+        return self
+
     # Custom appraisal domain names (replaces the four default domain labels when provided).
     appraisal_domains: list[str] = Field(
         default_factory=list,
@@ -537,6 +583,9 @@ class PRISMAReviewResult(BaseModel):
     quality_checklist: dict[str, bool] = Field(default_factory=dict)
     # Feature 006: structured appraisal results populated during pipeline run
     structured_appraisal_results: list[CriticalAppraisalResult] = Field(default_factory=list)
+
+    # Feature 013: per-group analysis (synthesis + Q&A per bucket)
+    per_group_analysis: Optional["PerGroupAnalysis"] = None
 
     # Provenance — how this analysis was produced
     run_configuration: Optional["RunConfiguration"] = None
@@ -1241,6 +1290,80 @@ class PerDisorderSynthesis(BaseModel):
         default="",
         description="Cross-disorder caveats (e.g. very small per-disorder cohorts, missing comparators).",
     )
+
+
+# ─────────────────── Per-Group Analysis (generalised) ─────────────────────────
+#
+# Generalises per-disorder synthesis into a configurable bucket-by-any-rubric-
+# field flow with optional group-specific Q&A. Use cases beyond disorder:
+# bucket by ``study_design`` to compare RCTs vs cohort studies, by
+# ``country_region`` to surface geographic trends, by ``task_type`` to
+# stratify ML benchmarks. Each group can carry its own custom question list
+# (e.g. ask "what severity scales are used?" for the depression bucket and
+# "what seizure-detection methods are reported?" for the epilepsy bucket).
+
+
+class GroupQuestionAnswer(BaseModel):
+    """One question-answer pair grounded against a single group's articles."""
+    question: str = Field(..., description="Plain-English question posed to the group.")
+    answer: str = Field(
+        ...,
+        description=(
+            "Grounded answer synthesised from the group's articles. Cites "
+            "specific quantitative values and supporting PMIDs when present. "
+            "Says \"insufficient evidence\" explicitly when the group cannot "
+            "answer the question from its corpus."
+        ),
+    )
+    supporting_pmids: list[str] = Field(
+        default_factory=list,
+        description="0–5 PMIDs from the group's bucket that ground the answer.",
+    )
+    caveats: str = Field(
+        default="",
+        description="Within-group caveats specific to this Q&A (small N, narrow scope, etc.).",
+    )
+
+
+class GroupAnalysisEntry(BaseModel):
+    """One bucket's full analytical record: synthesis + per-question answers."""
+    label: str = Field(..., description="Display label for this group (first-seen casing preserved).")
+    n_studies: int = Field(..., ge=0)
+    summary: GroupSummary = Field(
+        ...,
+        description="Cross-study narrative summary for this bucket (mirrors per-disorder synthesis).",
+    )
+    answers: list[GroupQuestionAnswer] = Field(
+        default_factory=list,
+        description="Answers to the questions the caller supplied for this group (or the defaults).",
+    )
+
+
+class PerGroupAnalysis(BaseModel):
+    """Configurable per-group analytical output.
+
+    Produced by ``synthscholar.agents.run_per_group_analysis``. The
+    ``dimension`` field names the ``DataChartingRubric`` attribute used for
+    bucketing — ``"disorder_cohort"`` reproduces the per-disorder behaviour;
+    ``"study_design"``, ``"country_region"``, ``"task_type"`` etc. unlock
+    other strata. The model is intentionally single-dimension for now;
+    extending to multiple dimensions (nested groups) will add a sibling
+    ``dimensions: list[str]`` field rather than mutating ``dimension``.
+    """
+
+    dimension: str = Field(
+        ...,
+        description="Rubric attribute used for bucketing (e.g. 'disorder_cohort').",
+    )
+    topic: str = Field(default="", description="Optional topical descriptor for context.")
+    n_articles_synthesized: int = Field(..., ge=0)
+    n_groups: int = Field(..., ge=0)
+    unlabeled_count: int = Field(
+        default=0, ge=0,
+        description="Articles excluded from analysis because their rubric attribute was empty.",
+    )
+    groups: list[GroupAnalysisEntry] = Field(default_factory=list)
+    overall_caveats: str = Field(default="")
 
 
 # ────────────────── Provenance / Process Models ────────────────────────

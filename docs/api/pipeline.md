@@ -188,6 +188,68 @@ Bucketing is case-insensitive and whitespace-collapsed; the original casing is p
 
 Use `disorder_labels_from_rubrics(result.data_charting_rubrics)` to build the label dict from a finished review's charted rubrics; pass any other `dict[str, str]` for externally-curated labels.
 
+## Per-group analysis (synthesis + Q&A per bucket)
+
+Generalises per-disorder synthesis: bucket by **any** [`DataChartingRubric`](models.md) attribute and optionally answer caller-supplied questions for every bucket. Configure on `ReviewProtocol` and the pipeline auto-runs it post-charting; the result lands on `result.per_group_analysis: PerGroupAnalysis | None`.
+
+```python
+async def run_per_group_analysis(
+    articles: list[Article],
+    rubrics: list[DataChartingRubric],
+    deps: AgentDeps,
+    *,
+    dimension: str = "disorder_cohort",        # any rubric attribute
+    default_questions: list[str] | None = None,
+    per_group_questions: dict[str, list[str]] | None = None,
+    topic: str = "",
+    min_per_group: int = 1,
+) -> PerGroupAnalysis
+```
+
+**Configuration on `ReviewProtocol`** (auto-picked-up by `pipeline.run()`):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `grouping_dimension` | `str` | Default `"disorder_cohort"`. Any string-typed `DataChartingRubric` attribute works (`study_design`, `country_region`, `task_type`, `primary_focus`). The pipeline silently skips per-group analysis if the rubric has no such attribute. |
+| `default_group_questions` | `list[str]` (≤10) | Plain-English questions answered for every group lacking an entry in `per_group_questions`. |
+| `per_group_questions` | `dict[str, list[str]]` (≤10 per group) | Per-bucket overrides keyed by group label (case-insensitive match). |
+
+**Output model**:
+
+```python
+class PerGroupAnalysis(BaseModel):
+    dimension: str                                    # which rubric attribute we bucketed by
+    topic: str = ""
+    n_articles_synthesized: int
+    n_groups: int
+    unlabeled_count: int                              # articles with empty rubric attribute
+    groups: list[GroupAnalysisEntry]                  # sorted by n_studies desc
+    overall_caveats: str = ""
+
+class GroupAnalysisEntry(BaseModel):
+    label: str
+    n_studies: int
+    summary: GroupSummary                             # narrative cross-study summary
+    answers: list[GroupQuestionAnswer]                # one entry per question
+
+class GroupQuestionAnswer(BaseModel):
+    question: str                                     # echoed verbatim from the input
+    answer: str                                       # "Insufficient evidence" when corpus can't answer
+    supporting_pmids: list[str]                       # 0–5 PMIDs grounding the answer
+    caveats: str = ""
+```
+
+**Concurrency.** Inside each bucket, the narrative summary and every Q&A run in a single `asyncio.gather` (one task per call). The buckets themselves also run in parallel. Net effect: latency scales with the largest bucket (≈ 1 + max_questions LLM calls in flight), not with `n_groups × n_questions`. The hard cap is 10 questions per group, enforced at both the `ReviewProtocol` validator and the driver level.
+
+**Grounding** is the same as per-disorder synthesis — title + abstract + full-text excerpt (≤2000 chars when present) + pre-extracted key findings, via the shared `_summarise_article_for_search` helper.
+
+**Exporters**:
+- `to_markdown(result)` — section **3.8 Per-{Dimension} Analysis** auto-includes the per-group panel when `result.per_group_analysis` is populated.
+- `to_per_group_markdown(result)` — standalone Markdown of the per-group panel only (empty string when no analysis was run). Useful for UI tab content.
+- `to_json(result)` / `to_jsonld(result)` — `per_group_analysis` is serialised verbatim via Pydantic.
+
+`run_per_disorder_synthesis` is preserved as a thin shim for callers who only want the disorder-bucketed narrative summary (no Q&A) — equivalent to `run_per_group_analysis(dimension="disorder_cohort", default_questions=[])`.
+
 ## Exceptions
 
 | Exception | Raised when |

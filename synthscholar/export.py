@@ -229,6 +229,9 @@ def to_markdown(result: PRISMAReviewResult) -> str:
             lines.append(f"**{outcome}:** {grade.overall_certainty.value}")
             lines.append(f"  {grade.summary}\n")
 
+    if result.per_group_analysis and result.per_group_analysis.groups:
+        lines.extend(_format_per_group_section(result.per_group_analysis))
+
     # ── 4. Discussion ─────────────────────────────────────────────────────────
     lines.extend(["---\n", "## 4. Discussion\n"])
     if pr and pr.discussion:
@@ -322,6 +325,72 @@ def to_markdown(result: PRISMAReviewResult) -> str:
         f"AI-assisted components should be verified before publication.*"
     )
     return "\n".join(lines)
+
+
+def _format_per_group_section(pg) -> list[str]:
+    """Render the per-group analysis section embedded in ``to_markdown``.
+
+    Produces a level-3 heading per group with the group's narrative summary
+    paragraph followed by a Q&A list when the group has answers. Used by
+    both the full ``to_markdown`` exporter (as section 3.8) and the
+    standalone ``to_per_group_markdown`` exporter — the standalone variant
+    just wraps these lines with a level-1 heading.
+    """
+    if not pg or not pg.groups:
+        return []
+    out: list[str] = [
+        f"\n### 3.8 Per-{pg.dimension.replace('_', ' ').title()} Analysis\n",
+        f"*{pg.n_groups} groups · {pg.n_articles_synthesized} included articles "
+        f"· {pg.unlabeled_count} unlabeled (excluded from analysis).*\n",
+    ]
+    if pg.overall_caveats:
+        out.append(f"**Overall caveats:** {pg.overall_caveats}\n")
+    for entry in pg.groups:
+        out.append(f"\n#### {entry.label} *(n = {entry.n_studies})*\n")
+        s = entry.summary
+        if s.aggregate_finding:
+            out.append(f"{s.aggregate_finding}\n")
+        if s.representative_pmids:
+            out.append(
+                "*Representative studies:* "
+                + ", ".join(f"PMID:{p}" for p in s.representative_pmids)
+                + "\n"
+            )
+        if s.caveats:
+            out.append(f"*Caveats:* {s.caveats}\n")
+        if entry.answers:
+            out.append("**Group-specific Q&A:**\n")
+            for qa in entry.answers:
+                out.append(f"- **Q:** {qa.question}")
+                out.append(f"  **A:** {qa.answer}")
+                if qa.supporting_pmids:
+                    out.append(
+                        "  *Sources:* "
+                        + ", ".join(f"PMID:{p}" for p in qa.supporting_pmids)
+                    )
+                if qa.caveats:
+                    out.append(f"  *Caveats:* {qa.caveats}")
+            out.append("")
+    return out
+
+
+def to_per_group_markdown(result: PRISMAReviewResult) -> str:
+    """Export ONLY the per-group analysis as standalone Markdown.
+
+    Designed for UI tabs and panel renders that want the per-group panel
+    without the surrounding PRISMA paper. Returns an empty string when no
+    per-group analysis was run (so callers can detect "nothing to render"
+    cheaply). Shares its body builder with the full ``to_markdown`` export
+    — same content, different framing.
+    """
+    pg = result.per_group_analysis
+    if not pg or not pg.groups:
+        return ""
+    title = f"# Per-{pg.dimension.replace('_', ' ').title()} Analysis"
+    if pg.topic:
+        title += f" — {pg.topic}"
+    body = _format_per_group_section(pg)
+    return title + "\n" + "\n".join(body)
 
 
 def _format_provenance_section(result: PRISMAReviewResult) -> list[str]:

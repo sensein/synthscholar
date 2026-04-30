@@ -480,6 +480,102 @@ Sample response:
 
 Per-bucket calls run in parallel (`asyncio.gather`), so latency scales with the largest bucket plus one round-trip rather than the number of disorders. Sub-min-articles buckets are excluded from `groups` but their articles still count in `n_articles_synthesized`.
 
+### 7a — Generalised per-group analysis endpoint (synthesis + Q&A per bucket)
+
+The richer **`run_per_group_analysis`** lets the caller pick any rubric attribute as the grouping dimension and supply per-group questions. By default the pipeline auto-runs it post-charting (cached on `result.per_group_analysis`); the endpoint below also lets the UI re-run with different questions against an already-finished review's articles + rubrics:
+
+```python
+from typing import Optional
+from synthscholar.agents import AgentDeps, run_per_group_analysis
+
+
+class PerGroupRequest(BaseModel):
+    dimension: str = "disorder_cohort"            # any rubric attribute
+    default_questions: list[str] = []             # capped at 10
+    per_group_questions: dict[str, list[str]] = {}  # capped at 10 per group
+    min_articles_per_group: int = 1
+
+
+@app.get("/review/{review_id}/per-group-analysis")
+async def get_per_group_analysis(review_id: str):
+    """Return the per-group analysis cached on the finished review.
+
+    Idempotent — pure read of result.per_group_analysis. Returns 204 when no
+    analysis was run for the review (the protocol's grouping_dimension was
+    empty or no rubric carried that attribute).
+    """
+    result = REVIEW_RESULTS.get(review_id)
+    if not result:
+        raise HTTPException(404, "review not found")
+    if not result.per_group_analysis:
+        raise HTTPException(204, "no per-group analysis was run for this review")
+    return result.per_group_analysis.model_dump()
+
+
+@app.post("/review/{review_id}/per-group-analysis")
+async def rerun_per_group_analysis(review_id: str, req: PerGroupRequest):
+    """Re-bucket and re-answer with new dimension / questions.
+
+    Useful when the UI surfaces the disorder grouping by default but the
+    analyst wants to flip to study_design or country_region without
+    re-running the full pipeline.
+    """
+    result = REVIEW_RESULTS.get(review_id)
+    if not result:
+        raise HTTPException(404, "review not found")
+    if not result.data_charting_rubrics:
+        raise HTTPException(409, "review has no charted rubrics — cannot bucket")
+
+    deps = AgentDeps(
+        protocol=result.protocol,
+        api_key=os.environ["OPENROUTER_API_KEY"],
+        model_name=result.protocol.title or "anthropic/claude-sonnet-4",
+    )
+    pg = await run_per_group_analysis(
+        result.included_articles, result.data_charting_rubrics, deps,
+        dimension=req.dimension,
+        default_questions=req.default_questions,
+        per_group_questions=req.per_group_questions,
+        topic=result.research_question,
+        min_per_group=req.min_articles_per_group,
+    )
+    return pg.model_dump()
+```
+
+Sample response (one group with one question):
+
+```json
+{
+  "dimension": "disorder_cohort",
+  "topic": "Speech-based screening",
+  "n_articles_synthesized": 20,
+  "n_groups": 4,
+  "unlabeled_count": 1,
+  "groups": [
+    {
+      "label": "Depression",
+      "n_studies": 16,
+      "summary": {
+        "label": "Depression",
+        "n_studies": 16,
+        "aggregate_finding": "16 studies reporting AUC 0.79–0.91...",
+        "representative_pmids": ["12345678", "23456789"]
+      },
+      "answers": [
+        {
+          "question": "What severity scales are reported?",
+          "answer": "PHQ-9 in 11 studies (n=2840), HAM-D in 4 studies (n=412)...",
+          "supporting_pmids": ["12345678", "23456789", "34567890"],
+          "caveats": ""
+        }
+      ]
+    }
+  ]
+}
+```
+
+Both endpoints share the model: each group carries `summary` (the existing narrative `GroupSummary`) plus `answers: list[GroupQuestionAnswer]`. The hard cap is 10 questions per group (validated at the model level — POSTing 11 returns a 422 from FastAPI). Per-group keys in `per_group_questions` match bucket labels case-insensitively, so `"DEPRESSION"` matches a `Depression` bucket. Bucketing on a non-existent rubric attribute returns 422 with a precise error.
+
 ---
 
 ## 8 — Production Notes

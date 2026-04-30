@@ -762,6 +762,57 @@ for group in synth.groups:
   
 Bucketing is case-insensitive and whitespace-collapsed but the original casing is preserved on the `GroupSummary.label`. Articles missing from `disorder_labels` are excluded from synthesis and counted in `unlabeled_count` for transparency. Per-bucket calls run in parallel via `asyncio.gather`.  
   
+### Generalised per-group analysis (synthesis + Q&A per bucket)
+
+`run_per_disorder_synthesis` only buckets by disorder and only emits a narrative summary. The richer **`run_per_group_analysis`** (1) buckets by **any rubric attribute** (`disorder_cohort`, `study_design`, `country_region`, `task_type`, …) and (2) optionally answers a list of **plain-English questions per bucket**. Configure it on `ReviewProtocol`, and the pipeline will run it automatically after charting:
+
+```python
+from synthscholar.models import ReviewProtocol
+
+protocol = ReviewProtocol(
+    title="Speech-based screening across neurodegenerative disorders",
+    grouping_dimension="disorder_cohort",            # any DataChartingRubric attribute
+    default_group_questions=[                         # asked of every group
+        "What assessment scales are most commonly used?",
+        "What sample size range is reported?",
+        "What features distinguish this group from controls?",
+    ],
+    per_group_questions={                             # per-group overrides
+        "Depression": [
+            "What severity scales are reported?",
+            "What is the median treatment duration?",
+        ],
+        "Epilepsy": [
+            "What seizure-detection methods are reported?",
+        ],
+    },
+    inclusion_criteria="...",
+    exclusion_criteria="...",
+)
+```
+
+The hard cap is **10 questions per group** (validated at `ReviewProtocol`), with case-insensitive label match for `per_group_questions`. After the run, results are on `result.per_group_analysis`:
+
+```python
+pg = result.per_group_analysis
+print(f"Bucketed by {pg.dimension}: {pg.n_groups} groups, {pg.unlabeled_count} unlabeled")
+for g in pg.groups:
+    print(f"\n{g.label} (n={g.n_studies}): {g.summary.aggregate_finding[:100]}…")
+    for qa in g.answers:
+        print(f"  Q: {qa.question}")
+        print(f"  A: {qa.answer}")
+```
+
+The block lands automatically as **section 3.8** of the full Markdown export (and in JSON / Turtle / JSON-LD via standard Pydantic serialisation). For UIs that want only the per-group panel, use the standalone exporter:
+
+```python
+from synthscholar.export import to_per_group_markdown
+
+markdown = to_per_group_markdown(result)   # empty string when no analysis was run
+```
+
+`run_per_disorder_synthesis` remains as a back-compat shim (emit-only synthesis, no Q&A), and the question lists work case-insensitively against bucket labels — so `per_group_questions={"DEPRESSION": [...]}` matches the `Depression` bucket. Per-bucket synthesis + each question call run concurrently, so adding more groups or questions widens the parallel fan-out rather than serialising LLM calls.
+
 ---  
 
  

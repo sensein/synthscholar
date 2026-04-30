@@ -70,6 +70,10 @@ from .models import (
     SearchSynthesis,
     GroupSummary,
     PerDisorderSynthesis,
+    # Feature 013: per-group analysis (synthesis + Q&A per bucket)
+    GroupQuestionAnswer,
+    GroupAnalysisEntry,
+    PerGroupAnalysis,
 )
 
 
@@ -234,6 +238,22 @@ Cross-cutting:
 @search_strategy_agent.system_prompt
 async def _search_strategy_context(ctx: RunContext[AgentDeps]) -> str:
     p = ctx.deps.protocol
+    grouping_note = ""
+    if getattr(p, "grouping_dimension", "") and p.grouping_dimension != "disorder_cohort":
+        grouping_note = (
+            f"\nDownstream stratification: results will later be bucketed by "
+            f"`{p.grouping_dimension}`. Make sure your queries collectively "
+            f"surface enough variation along that dimension that each likely "
+            f"bucket has 2+ studies — otherwise per-group analysis will be "
+            f"thin."
+        )
+    elif getattr(p, "grouping_dimension", "") == "disorder_cohort":
+        grouping_note = (
+            "\nDownstream stratification: results will later be bucketed by "
+            "disorder/cohort. Ensure your PubMed/Europe PMC queries cover the "
+            "major disorders likely to satisfy the protocol's PICO so each "
+            "cohort has 2+ studies."
+        )
     return (
         f"\nResearch Question: {p.title}\n"
         f"Objective: {p.objective}\n"
@@ -241,6 +261,7 @@ async def _search_strategy_context(ctx: RunContext[AgentDeps]) -> str:
         f"Inclusion: {p.inclusion_criteria}\n"
         f"Exclusion: {p.exclusion_criteria}\n"
         f"Date range: {p.date_range_start} to {p.date_range_end}"
+        f"{grouping_note}"
     )
 
 
@@ -2614,26 +2635,43 @@ def _normalize_disorder_label(label: str) -> str:
     return " ".join((label or "").split()).casefold()
 
 
+def labels_from_rubrics(
+    rubrics: "list[DataChartingRubric]",
+    label_attr: str,
+    *,
+    pmid_attr: str = "source_id",
+) -> dict[str, str]:
+    """Build a ``{pmid: <rubric.label_attr>}`` mapping from charted rubrics.
+
+    Empty / whitespace-only attribute values are omitted so they surface
+    as ``unlabeled_count`` in the downstream per-group driver. Raises
+    ``AttributeError`` if ``label_attr`` does not exist on the first
+    non-empty rubric — protects callers from silently mistyped dimensions.
+    """
+    if not rubrics:
+        return {}
+    if not hasattr(rubrics[0], label_attr):
+        raise AttributeError(
+            f"DataChartingRubric has no attribute {label_attr!r}; "
+            "supply a valid rubric field name (e.g. 'disorder_cohort', "
+            "'study_design', 'country_region', 'task_type')."
+        )
+    out: dict[str, str] = {}
+    for r in rubrics:
+        key = getattr(r, pmid_attr, "") or ""
+        raw = (getattr(r, label_attr, "") or "").strip()
+        if key and raw:
+            out[key] = raw
+    return out
+
+
 def disorder_labels_from_rubrics(
     rubrics: "list[DataChartingRubric]",
     *,
     pmid_attr: str = "source_id",
 ) -> dict[str, str]:
-    """Build a ``{pmid: disorder_cohort}`` mapping from charted rubrics.
-
-    Empty / whitespace-only ``disorder_cohort`` values are omitted so they
-    surface as ``unlabeled_count`` in :func:`run_per_disorder_synthesis`.
-    The default ``pmid_attr`` is ``source_id`` because that is what
-    ``DataChartingRubric`` carries; pass another attribute name when your
-    rubric variant keys on something else.
-    """
-    out: dict[str, str] = {}
-    for r in rubrics:
-        key = getattr(r, pmid_attr, "") or ""
-        cohort = (getattr(r, "disorder_cohort", "") or "").strip()
-        if key and cohort:
-            out[key] = cohort
-    return out
+    """Back-compat shim — equivalent to ``labels_from_rubrics(rubrics, 'disorder_cohort')``."""
+    return labels_from_rubrics(rubrics, "disorder_cohort", pmid_attr=pmid_attr)
 
 
 async def run_per_disorder_synthesis(
@@ -2720,4 +2758,206 @@ async def run_per_disorder_synthesis(
         n_disorders=len(summaries),
         unlabeled_count=unlabeled,
         groups=summaries,
+    )
+
+
+# ────────────────── Per-Group Analysis (synthesis + Q&A per bucket) ──────
+#
+# Generalises ``run_per_disorder_synthesis`` into a configurable bucket-by-
+# any-rubric-field flow with optional per-group Q&A. The dimension is a
+# string naming a ``DataChartingRubric`` attribute (e.g. ``disorder_cohort``,
+# ``study_design``, ``country_region``). Questions can be supplied
+# per-group (override) or as a default list applied to every group without
+# explicit overrides. ``run_per_disorder_synthesis`` becomes a thin shim
+# over this when called via ``run_per_group_analysis(dimension="disorder_cohort", ...)``.
+
+# Hard cap mirrored from ReviewProtocol's validator. Safety belt at the
+# driver level so callers using the agent directly (without going through
+# ReviewProtocol validation) still get the bound.
+_MAX_QUESTIONS_PER_GROUP = 10
+
+group_question_answer_agent = Agent(
+    output_type=GroupQuestionAnswer,
+    deps_type=AgentDeps,
+    system_prompt="""\
+You are a clinical/biomedical synthesis assistant. You receive (a) a single
+group label, (b) one specific question to answer for this group, and (c) a
+shortlist of articles whose group attribute matches this label. Each article
+block contains the title and abstract; many also carry a full-text excerpt
+and pre-extracted key findings — use those richer fields when present to
+ground your answer.
+
+Rules:
+  1. The output `question` MUST equal the question text from the prompt
+     (verbatim — do not paraphrase or expand it).
+  2. `answer` is a 1–4 sentence response grounded in the shortlist. Cite
+     specific quantitative values when the source articles supply them
+     (effect sizes with units, accuracy / sensitivity / specificity / AUC,
+     sample sizes, ranges, confidence intervals). Prefer numbers from the
+     full-text excerpt over the abstract when both are present. If the
+     shortlist genuinely cannot answer the question, the answer field MUST
+     start with "Insufficient evidence" and briefly say what is missing
+     (e.g. "Insufficient evidence — none of the 3 included studies report
+     gender breakdown.").
+  3. `supporting_pmids` lists 0–5 PMIDs from the shortlist that ground the
+     answer. Empty list is acceptable when the answer is "Insufficient
+     evidence".
+  4. `caveats` is a short note when the answer applies only to a subset of
+     the group's articles, or when the evidence is mixed (e.g. "Two of five
+     studies reported conflicting effect directions.").
+
+Never invent numbers. Never speculate beyond the shortlist.
+""",
+    retries=3,
+    name="group_question_answer",
+    defer_model_check=True,
+)
+
+
+async def run_per_group_analysis(
+    articles: "list[Article]",
+    rubrics: "list[DataChartingRubric]",
+    deps: AgentDeps,
+    *,
+    dimension: str = "disorder_cohort",
+    default_questions: "list[str] | None" = None,
+    per_group_questions: "dict[str, list[str]] | None" = None,
+    topic: str = "",
+    min_per_group: int = 1,
+) -> PerGroupAnalysis:
+    """Run synthesis + per-question Q&A for every non-empty group bucket.
+
+    ``dimension`` names a ``DataChartingRubric`` string-typed attribute —
+    articles are bucketed deterministically by it (case-insensitive,
+    whitespace-collapsed). Each non-empty bucket produces one
+    ``GroupAnalysisEntry`` containing (a) a ``GroupSummary`` from the
+    existing per-disorder synthesis agent and (b) one ``GroupQuestionAnswer``
+    per question. Questions resolve as
+    ``per_group_questions.get(label, default_questions)`` (case-insensitive
+    label match), each bound to ``_MAX_QUESTIONS_PER_GROUP`` to keep cost
+    predictable. Synthesis + all answers run concurrently across all
+    eligible buckets.
+    """
+    default_questions = list(default_questions or [])
+    per_group_questions = dict(per_group_questions or {})
+
+    if len(default_questions) > _MAX_QUESTIONS_PER_GROUP:
+        raise ValueError(
+            f"default_questions: max {_MAX_QUESTIONS_PER_GROUP} questions "
+            f"(got {len(default_questions)})"
+        )
+    for k, qs in per_group_questions.items():
+        if len(qs) > _MAX_QUESTIONS_PER_GROUP:
+            raise ValueError(
+                f"per_group_questions[{k!r}]: max {_MAX_QUESTIONS_PER_GROUP} "
+                f"questions (got {len(qs)})"
+            )
+
+    if not articles:
+        return PerGroupAnalysis(
+            dimension=dimension, topic=topic,
+            n_articles_synthesized=0, n_groups=0,
+            unlabeled_count=0, groups=[],
+        )
+
+    labels = labels_from_rubrics(rubrics, dimension)
+
+    # Deterministic bucketing — same logic as run_per_disorder_synthesis.
+    buckets: dict[str, list["Article"]] = {}
+    display_label: dict[str, str] = {}
+    unlabeled = 0
+    for art in articles:
+        raw = (labels.get(art.pmid) or "").strip()
+        if not raw:
+            unlabeled += 1
+            continue
+        key = _normalize_disorder_label(raw)
+        if not key:
+            unlabeled += 1
+            continue
+        buckets.setdefault(key, []).append(art)
+        display_label.setdefault(key, raw)
+
+    eligible_keys = [
+        k for k, arts in buckets.items() if len(arts) >= min_per_group
+    ]
+
+    # Case-insensitive lookup for per-group overrides (callers may write
+    # the label in any casing — match it against the bucket's normalised key).
+    per_group_lookup: dict[str, list[str]] = {
+        _normalize_disorder_label(k): list(qs)
+        for k, qs in per_group_questions.items()
+    }
+
+    model = deps.model or build_model(deps.api_key, deps.model_name)
+
+    async def _summarise_bucket(key: str) -> GroupSummary:
+        bucket = buckets[key]
+        label = display_label[key]
+        blocks = [_summarise_article_for_search(a, i + 1) for i, a in enumerate(bucket)]
+        prompt = (
+            f"Disorder label: {label}\n"
+            f"Topic context: {topic or '(none)'}\n\n"
+            f"=== SHORTLIST ({len(bucket)} articles for this group) ===\n\n"
+            + "\n\n".join(blocks)
+        )
+        result = await run_traced(
+            disorder_group_summary_agent, prompt, deps=deps, model=model,
+            step_name="per_group_summary",
+            iteration_mode="zero_shot",
+        )
+        gs: GroupSummary = result.output
+        return gs.model_copy(update={"label": label, "n_studies": len(bucket)})
+
+    async def _answer_question(key: str, question: str) -> GroupQuestionAnswer:
+        bucket = buckets[key]
+        label = display_label[key]
+        blocks = [_summarise_article_for_search(a, i + 1) for i, a in enumerate(bucket)]
+        prompt = (
+            f"Group label: {label}\n"
+            f"Question: {question}\n"
+            f"Topic context: {topic or '(none)'}\n\n"
+            f"=== SHORTLIST ({len(bucket)} articles for this group) ===\n\n"
+            + "\n\n".join(blocks)
+        )
+        result = await run_traced(
+            group_question_answer_agent, prompt, deps=deps, model=model,
+            step_name="per_group_question_answer",
+            iteration_mode="zero_shot",
+        )
+        qa: GroupQuestionAnswer = result.output
+        # Force the question text to match what we asked — prevents the LLM
+        # from paraphrasing it back (which breaks downstream UI keying).
+        return qa.model_copy(update={"question": question})
+
+    async def _build_entry(key: str) -> GroupAnalysisEntry:
+        questions = per_group_lookup.get(key, default_questions)
+        # Run synthesis + every Q in parallel within this bucket.
+        summary_task = asyncio.create_task(_summarise_bucket(key))
+        qa_tasks = [
+            asyncio.create_task(_answer_question(key, q)) for q in questions
+        ]
+        summary = await summary_task
+        answers = list(await asyncio.gather(*qa_tasks)) if qa_tasks else []
+        return GroupAnalysisEntry(
+            label=display_label[key],
+            n_studies=len(buckets[key]),
+            summary=summary,
+            answers=answers,
+        )
+
+    entries: list[GroupAnalysisEntry] = []
+    if eligible_keys:
+        entries = list(
+            await asyncio.gather(*(_build_entry(k) for k in eligible_keys))
+        )
+        entries.sort(key=lambda e: (-e.n_studies, e.label.casefold()))
+
+    return PerGroupAnalysis(
+        dimension=dimension,
+        topic=topic,
+        n_articles_synthesized=len(articles),
+        n_groups=len(entries),
+        unlabeled_count=unlabeled,
+        groups=entries,
     )
