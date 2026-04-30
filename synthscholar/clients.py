@@ -518,7 +518,14 @@ class Publication:
         return asdict(self)
 
     def to_article(self) -> Article:
-        """Convert Publication to Article model for pipeline."""
+        """Convert Publication to Article model for pipeline.
+
+        ``Publication`` carries several ``Optional[str]`` / ``Optional[int]``
+        fields that providers populate inconsistently (e.g. CrossRef / DOAJ
+        stub records frequently lack a DOI). ``Article``'s schema is strict
+        (non-optional ``str`` defaults), so every nullable surface is
+        coerced to its empty equivalent here.
+        """
         return Article(
             pmid=(
                 self.external_ids.get("PMID")
@@ -526,13 +533,13 @@ class Publication:
                 or self.external_ids.get("DOI")
                 or f"{self.source}_{self.title[:30]}"
             ),
-            title=self.title,
+            title=self.title or "",
             abstract=self.abstract or "",
             authors=", ".join(self.authors[:6]) + (" et al." if len(self.authors) > 6 else ""),
-            journal=self.venue or self.source,
+            journal=self.venue or self.source or "",
             year=str(self.year) if self.year else "",
-            doi=self.doi,
-            source=self.source,
+            doi=self.doi or "",
+            source=self.source or "",
         )
 
 
