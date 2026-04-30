@@ -623,8 +623,11 @@ class PRISMAReviewPipeline:
                 art_store = None
 
         # ── Steps 1–6: Shared acquisition (search strategy + HTTP + dedup) ──
+        # ``_fetch_articles`` reads ``self.protocol`` internally; only the
+        # callbacks and confirmation knobs need to flow through. All kwargs
+        # below are passed by name to avoid positional-vs-keyword collisions.
         acq = await self._fetch_articles(
-            proto, up,
+            progress_callback=up,
             auto_confirm=auto_confirm,
             confirm_callback=confirm_callback,
             max_plan_iterations=max_plan_iterations,
