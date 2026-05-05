@@ -364,11 +364,47 @@ async def run_review(args: argparse.Namespace):
         for p in saved:
             print(f"  {p}")
 
-    # Pyoxigraph RDF store
-    if args.rdf_store_path:
+    # Pyoxigraph RDF store + optional push to external graph DB.
+    # CLI args override env-var defaults loaded into GraphDBConfig.
+    from synthscholar.ontology.rdf_push import GraphDBConfig
+
+    cfg = GraphDBConfig.from_env()
+    if args.graph_db_host:        cfg.host = args.graph_db_host
+    if args.graph_db_path:        cfg.path = args.graph_db_path
+    if args.graph_db_endpoint:    cfg.endpoint = args.graph_db_endpoint
+    if args.graph_db_user:        cfg.user = args.graph_db_user
+    if args.graph_db_password is not None:
+        cfg.password = args.graph_db_password
+    if args.graph_db_auth:        cfg.auth = args.graph_db_auth
+    if args.graph_db_named_graph: cfg.named_graph = args.graph_db_named_graph
+    if args.graph_db_protocol:    cfg.protocol = args.graph_db_protocol
+    if args.graph_db_replace:     cfg.replace = True
+    # Merge per-flag --graph-db-header KEY:VALUE on top of env-loaded headers.
+    for spec in args.graph_db_header or []:
+        if ":" not in spec:
+            print(f"\nWARNING: ignoring malformed --graph-db-header {spec!r} "
+                  "(expected KEY:VALUE)", file=sys.stderr)
+            continue
+        key, _, value = spec.partition(":")
+        cfg.headers[key.strip()] = value.strip()
+
+    needs_store = bool(args.rdf_store_path or cfg.is_configured())
+    if needs_store:
         store = to_oxigraph_store(result)
-        store.save(args.rdf_store_path)
-        print(f"\nRDF store saved to: {args.rdf_store_path}")
+
+        if args.rdf_store_path:
+            store.save(args.rdf_store_path)
+            print(f"\nRDF store saved to: {args.rdf_store_path}")
+
+        if cfg.is_configured():
+            try:
+                status = store.push_with_config(cfg)
+                target = cfg.resolved_endpoint
+                if cfg.named_graph:
+                    target += f" (graph <{cfg.named_graph}>)"
+                print(f"\nPushed RDF to {target} — HTTP {status}")
+            except Exception as exc:
+                print(f"\nWARNING: graph DB push failed: {exc}", file=sys.stderr)
 
     return result
 
@@ -476,6 +512,48 @@ Examples:
 
     parser.add_argument("--rdf-store-path", type=str, default=None,
                         help="Persist pyoxigraph RDF store to this Turtle file path after export")
+
+    # Push to an external SPARQL-compatible graph database.
+    # Endpoint can be specified either as a full URL (--graph-db-endpoint) or
+    # composed from --graph-db-host + --graph-db-path. Likewise, auth can be
+    # given as a single --graph-db-auth string OR --graph-db-user/password.
+    # Each flag has a matching PRISMA_GRAPH_DB_* env var.
+    parser.add_argument("--graph-db-host", type=str, default=None,
+                        help="Graph DB base URL, e.g. 'http://localhost:7878'. "
+                             "Combined with --graph-db-path to form the endpoint. "
+                             "Falls back to PRISMA_GRAPH_DB_HOST.")
+    parser.add_argument("--graph-db-path", type=str, default=None,
+                        help="Path appended to --graph-db-host (default '/store' for "
+                             "Oxigraph GSP; use '/update' for SPARQL Update endpoints, "
+                             "or a Fuseki/GraphDB-specific path). "
+                             "Falls back to PRISMA_GRAPH_DB_PATH.")
+    parser.add_argument("--graph-db-endpoint", type=str, default=None,
+                        help="Full graph DB endpoint URL — overrides --graph-db-host+path. "
+                             "Falls back to PRISMA_GRAPH_DB_ENDPOINT.")
+    parser.add_argument("--graph-db-protocol", choices=["gsp", "update"], default=None,
+                        help="Wire protocol. 'gsp' = SPARQL 1.1 Graph Store HTTP Protocol "
+                             "(default); 'update' = SPARQL 1.1 Update INSERT DATA. "
+                             "Falls back to PRISMA_GRAPH_DB_PROTOCOL.")
+    parser.add_argument("--graph-db-named-graph", type=str, default=None,
+                        help="Optional named graph IRI to load the triples into. "
+                             "Falls back to PRISMA_GRAPH_DB_NAMED_GRAPH.")
+    parser.add_argument("--graph-db-user", type=str, default=None,
+                        help="Basic-auth username. Combined with --graph-db-password. "
+                             "Falls back to PRISMA_GRAPH_DB_USER.")
+    parser.add_argument("--graph-db-password", type=str, default=None,
+                        help="Basic-auth password. Falls back to PRISMA_GRAPH_DB_PASSWORD.")
+    parser.add_argument("--graph-db-auth", type=str, default=None,
+                        help="Full auth string — overrides --graph-db-user/password. "
+                             "Forms: 'user:password' (Basic), 'Bearer <token>'. "
+                             "Falls back to PRISMA_GRAPH_DB_AUTH.")
+    parser.add_argument("--graph-db-header", action="append", default=[], metavar="KEY:VALUE",
+                        help="Extra HTTP header for the graph DB push, e.g. "
+                             "'X-API-Key:abc123' or 'X-GraphDB-Repository-Token:xyz'. "
+                             "Repeat for multiple headers. "
+                             "Falls back to PRISMA_GRAPH_DB_HEADERS (semicolon-separated).")
+    parser.add_argument("--graph-db-replace", action="store_true",
+                        help="Use HTTP PUT (replace graph) instead of POST (append). "
+                             "Only meaningful with --graph-db-protocol=gsp.")
 
     # Mode
     parser.add_argument("--interactive", "-i", action="store_true",

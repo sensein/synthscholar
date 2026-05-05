@@ -55,7 +55,7 @@ class SLRStore:
 
         try:
             turtle_bytes = to_turtle(result).encode("utf-8")
-            self.store.load(io.BytesIO(turtle_bytes), mime_type="text/turtle")
+            self.store.load(io.BytesIO(turtle_bytes), format=pyoxigraph.RdfFormat.TURTLE)
         except Exception as exc:
             raise RuntimeError(f"Failed to load RDF into pyoxigraph store: {exc}") from exc
 
@@ -111,7 +111,11 @@ class SLRStore:
         if not path:
             return
         with open(path, "wb") as f:
-            self.store.dump(f, mime_type="text/turtle")
+            self.store.dump(
+                f,
+                format=pyoxigraph.RdfFormat.TURTLE,
+                from_graph=pyoxigraph.DefaultGraph(),
+            )
 
     def load_from_file(self, path: str) -> None:
         """Load RDF triples from the Turtle file at *path* into the store.
@@ -122,4 +126,57 @@ class SLRStore:
         if not path:
             return
         with open(path, "rb") as f:
-            self.store.load(f, mime_type="text/turtle")
+            self.store.load(f, format=pyoxigraph.RdfFormat.TURTLE)
+
+    # ── push to external SPARQL-compatible graph database ────────────────
+
+    def to_turtle(self) -> str:
+        """Serialize the default graph of this store back to Turtle text."""
+        buf = io.BytesIO()
+        self.store.dump(
+            buf,
+            format=pyoxigraph.RdfFormat.TURTLE,
+            from_graph=pyoxigraph.DefaultGraph(),
+        )
+        return buf.getvalue().decode("utf-8")
+
+    def push(
+        self,
+        endpoint: str,
+        *,
+        protocol: str = "gsp",
+        named_graph: str | None = None,
+        auth: str | None = None,
+        replace: bool = False,
+        headers: dict[str, str] | None = None,
+        timeout: float = 60.0,
+    ) -> int:
+        """Send all triples in this store to an external graph DB.
+
+        ``protocol`` is ``"gsp"`` (SPARQL 1.1 Graph Store Protocol) or
+        ``"update"`` (SPARQL 1.1 Update INSERT DATA). ``headers`` lets you
+        attach API keys or other custom auth headers. See ``rdf_push`` for
+        endpoint conventions and auth formats.
+        """
+        from .rdf_push import push_ttl
+
+        return push_ttl(
+            self.to_turtle(),
+            endpoint,
+            protocol=protocol,  # type: ignore[arg-type]
+            named_graph=named_graph,
+            auth=auth,
+            replace=replace,
+            headers=headers,
+            timeout=timeout,
+        )
+
+    def push_with_config(self, config) -> int:
+        """Push all triples using a :class:`~rdf_push.GraphDBConfig` instance.
+
+        Convenience wrapper for the env-var-driven programmatic API::
+
+            from synthscholar.ontology.rdf_push import GraphDBConfig
+            store.push_with_config(GraphDBConfig.from_env())
+        """
+        return config.push(self.to_turtle())

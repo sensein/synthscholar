@@ -192,6 +192,115 @@ To persist a queryable in-memory pyoxigraph store to disk:
 synthscholar --title "..." --export turtle --rdf-store-path my_review.ttl
 ```  
   
+**Push directly to an external graph database** (Oxigraph, Fuseki, GraphDB, Stardog, …):  
+  
+```bash  
+synthscholar --title "..." --inclusion "..." --exclusion "..." \
+  --graph-db-host http://localhost:7878 \
+  --graph-db-user admin --graph-db-password "$OXIGRAPH_PASSWORD" \
+  --graph-db-named-graph https://your.org/reviews/run-001
+```  
+  
+All graph-DB settings can also be supplied via `PRISMA_GRAPH_DB_HOST` / `PRISMA_GRAPH_DB_USER` / `PRISMA_GRAPH_DB_PASSWORD` / `PRISMA_GRAPH_DB_NAMED_GRAPH` / `PRISMA_GRAPH_DB_PROTOCOL` / `PRISMA_GRAPH_DB_AUTH` env vars. Both `gsp` (SPARQL 1.1 Graph Store Protocol — Oxigraph, Fuseki, GraphDB) and `update` (SPARQL 1.1 Update — Stardog, Virtuoso, Blazegraph) wire protocols are supported.  
+  
+### Programmatic API (for embedding in your own service)  
+  
+For API-integration use, `GraphDBConfig` reads the same env vars and exposes a one-shot `push()`:  
+  
+```python  
+from synthscholar.ontology.rdf_push import GraphDBConfig  
+from synthscholar.export import to_oxigraph_store  
+  
+# A — load config from env vars (12-factor / containers)  
+cfg = GraphDBConfig.from_env()  
+  
+# B — or construct explicitly  
+cfg = GraphDBConfig(  
+    host="http://localhost:7878",  
+    user="admin",  
+    password="…",  
+    named_graph="https://your.org/reviews/run-001",  
+    replace=True,                # HTTP PUT instead of POST  
+)  
+  
+# Inspect what was resolved before pushing  
+print(cfg.resolved_endpoint)     # → "http://localhost:7878/store"  
+print(cfg.resolved_auth)         # → "admin:…"  
+assert cfg.is_configured()  
+  
+# Push from a finished review  
+store = to_oxigraph_store(prisma_review_result)  
+status = store.push_with_config(cfg)   # returns HTTP status code  
+```  
+  
+For ad-hoc Turtle (e.g. pushing a saved `.ttl` file from disk):  
+  
+```python  
+cfg.push(open("review.ttl").read())  
+```  
+  
+### Auth styles supported  
+  
+| Style | How to pass | Example DBs |  
+|---|---|---|  
+| HTTP Basic | `--graph-db-user`/`--graph-db-password` (or `--graph-db-auth user:pass`) | Fuseki, GraphDB, Stardog, Blazegraph, Virtuoso, AllegroGraph, Oxigraph behind a proxy |  
+| Bearer / JWT | `--graph-db-auth "Bearer eyJhbGc…"` | Stardog Cloud, OAuth-protected proxies |  
+| API key in custom header | `--graph-db-header X-API-Key:abc123` | GraphDB Cloud, Neptune-via-proxy, custom deployments |  
+| Repository token | `--graph-db-header X-GraphDB-Repository-Token:xyz` | GraphDB Cloud |  
+| Combine multiple | repeat `--graph-db-header`, optionally with `--graph-db-auth` | API gateways wrapping a Basic-auth backend |  
+  
+### Verifying pushed data with SPARQL  
+  
+Once a review's RDF lands in the triplestore (always inside a named graph if `--graph-db-named-graph` was set), it becomes queryable. Common patterns against an Oxigraph at `localhost:7878`:  
+  
+```sparql  
+# Per-graph triple counts — use this to confirm your push landed  
+SELECT ?g (COUNT(*) AS ?n)  
+WHERE { GRAPH ?g { ?s ?p ?o } }  
+GROUP BY ?g  
+ORDER BY DESC(?n)  
+```  
+  
+```sparql  
+# All included articles in a specific review  
+PREFIX slr:     <https://w3id.org/slr-ontology/>  
+PREFIX dcterms: <http://purl.org/dc/terms/>  
+PREFIX bibo:    <http://purl.org/ontology/bibo/>  
+SELECT ?article ?title ?pmid ?doi WHERE {  
+  GRAPH <https://your.org/reviews/run-001> {  
+    ?article a slr:IncludedSource ;  
+             dcterms:title ?title .  
+    OPTIONAL { ?article bibo:pmid ?pmid }  
+    OPTIONAL { ?article bibo:doi  ?doi  }  
+  }  
+}  
+```  
+  
+```sparql  
+# Review-to-software-agent PROV chain (which model produced this review?)  
+PREFIX slr:  <https://w3id.org/slr-ontology/>  
+PREFIX prov: <http://www.w3.org/ns/prov#>  
+SELECT ?review ?model WHERE {  
+  GRAPH <https://your.org/reviews/run-001> {  
+    ?review a slr:SystematicReview ;  
+            prov:wasGeneratedBy/prov:wasAssociatedWith ?agent .  
+    ?agent slr:model_name ?model .  
+  }  
+}  
+```  
+  
+```sparql  
+# Plan-iteration revision chain (the human-feedback audit trail in RDF form)  
+PREFIX prov: <http://www.w3.org/ns/prov#>  
+SELECT ?plan ?prev ?createdAt WHERE {  
+  GRAPH <https://your.org/reviews/run-001> {  
+    ?plan a prov:Entity ;  
+          prov:wasRevisionOf ?prev .  
+    OPTIONAL { ?plan prov:generatedAtTime ?createdAt }  
+  }  
+} ORDER BY ?createdAt  
+```  
+  
 Python:  
   
 ```python  
