@@ -94,7 +94,11 @@ from synthscholar.export import (
     to_narrative_summary_markdown, to_narrative_summary_json,
 )
 
-__version__ = "0.0.2"
+try:
+    from importlib.metadata import version as _pkg_version
+    __version__ = _pkg_version("synthscholar")
+except Exception:
+    __version__ = "0.0.0+unknown"
 
 __all__ = [
     "Article",
