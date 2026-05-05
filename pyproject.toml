@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "synthscholar"
-version = "0.0.7"
+version = "0.0.8"
 description = "SynthScholar — PRISMA 2020 guided multi-agent systems for systematic literature review."
 readme = "README.md"
 license = "Apache-2.0"
@@ -46,6 +46,7 @@ dependencies = [
     "psycopg-pool>=3.1",
     "rdflib>=6.0",
     "pyoxigraph>=0.3",
+    "json-repair>=0.40,<1.0",
 ]
 
 [project.optional-dependencies]

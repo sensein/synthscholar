@@ -1253,18 +1253,27 @@ async def _run_with_text_fallback(
         if _raw.startswith("```"):
             _lines = _raw.split("\n")
             _raw = "\n".join(_lines[1:-1] if _lines[-1].strip() == "```" else _lines[1:])
+        # LLMs frequently emit malformed JSON: control chars in strings,
+        # truncated output, single quotes, unquoted keys, trailing commas.
+        # _validate_json_safe layers strict pydantic → stdlib strict=False →
+        # json_repair to handle each case.
+        from ._json_safe import model_validate_json_safe as _validate_json_safe
+        _agent_name = getattr(agent, "name", "?")
         try:
-            return target_type.model_validate_json(_raw)
+            return _validate_json_safe(target_type, _raw, source=f"agent:{_agent_name}")
         except Exception as _pe:
             _m = _re2.search(r"\{.*\}", _raw, _re2.DOTALL)
             if _m:
                 try:
-                    return target_type.model_validate_json(_m.group())
+                    return _validate_json_safe(
+                        target_type, _m.group(),
+                        source=f"agent:{_agent_name}:regex_extracted",
+                    )
                 except Exception:
                     pass
             _log2.warning(
                 "Text-fallback JSON parse failed for agent '%s' (using defaults): %s",
-                getattr(agent, "name", "?"), _pe,
+                _agent_name, _pe,
             )
             return target_type()
 

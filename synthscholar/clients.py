@@ -34,6 +34,7 @@ from urllib.parse import quote_plus
 import httpx
 
 from .models import Article
+from ._json_safe import loads_response as _safe_json
 
 
 logger = logging.getLogger(__name__)
@@ -165,7 +166,7 @@ class PubMedClient:
         time.sleep(RATE_LIMIT_DELAY)
         r = self.client.get(f"{NCBI_BASE}/{ep}", params=self._params(**kw))
         r.raise_for_status()
-        return r.json()
+        return _safe_json(r, source=f"ncbi:{ep}")
 
     def _get_xml(self, ep: str, **kw) -> str:
         time.sleep(RATE_LIMIT_DELAY)
@@ -414,7 +415,7 @@ class BioRxivClient:
                 r = self.client.get(f"{base_url}/{start}/{end}/{cursor}/30")
                 if r.status_code != 200:
                     break
-                for item in r.json().get("collection", []):
+                for item in _safe_json(r, source=f"biorxiv:{self.server}").get("collection", []):
                     combined = (
                         item.get("title", "") + " " + item.get("abstract", "")
                     ).lower()
@@ -461,7 +462,7 @@ class BioRxivClient:
                 f"{BIORXIV_BASE}/{self.server}/{doi.strip()}/na/json"
             )
             r.raise_for_status()
-            records = r.json().get("collection", [])
+            records = _safe_json(r, source=f"biorxiv:{self.server}/details").get("collection", [])
         except Exception as e:
             logger.info("[%s] latest_version lookup failed for %s: %s", self.server, doi, e)
             return 1
@@ -573,7 +574,7 @@ class BaseOAProvider(ABC):
             r = self._session.get(url, params=params, headers=headers, timeout=self.timeout)
             r.raise_for_status()
             time.sleep(self.rate_limit_sec)
-            return r.json()
+            return _safe_json(r, source=self.name)
         except httpx.HTTPStatusError as e:
             logger.info("[%s] HTTP %s on %s", self.name, e.response.status_code, url)
         except httpx.RequestError as e:
@@ -970,10 +971,13 @@ class CoreProvider(BaseOAProvider):
                 json=payload, headers=headers, timeout=self.timeout,
             )
             r.raise_for_status()
-            data = r.json()
+            data = _safe_json(r, source="core:search")
             time.sleep(self.rate_limit_sec)
         except httpx.RequestError as e:
             logger.info("[core] request failed: %s", e)
+            return []
+        except json.JSONDecodeError as e:
+            logger.info("[core] non-JSON response: %s", e)
             return []
         results = []
         for item in data.get("results", []):
