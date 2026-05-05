@@ -583,6 +583,17 @@ class PRISMAReviewPipeline:
         _ckpt_step: int = _ckpt.get("last_completed_step", 0)
         _completed_stages: set[str] = set()
 
+        # Operational marker — when this line shows up in the progress log it
+        # confirms the pipeline is actually picking up from a checkpoint
+        # (rather than silently restarting from step 0 because the checkpoint
+        # was lost or the kwarg wasn't wired through).
+        if _ckpt_step > 0:
+            up(f"Resuming from checkpoint at step {_ckpt_step}")
+            logger.info(
+                "Pipeline resuming with checkpoint: last_completed_step=%d, payload_keys=%s",
+                _ckpt_step, sorted(k for k in _ckpt.keys() if k != "last_completed_step"),
+            )
+
         async def _save_ckpt(step: int, extra: dict) -> None:
             """Best-effort checkpoint persist via the caller's ``on_checkpoint``.
 

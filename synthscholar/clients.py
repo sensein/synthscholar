@@ -39,6 +39,11 @@ from ._json_safe import loads_response as _safe_json
 
 logger = logging.getLogger(__name__)
 
+# C0 control bytes EXCEPT \t \n \r are illegal in Postgres TEXT/JSONB and
+# almost always indicate corrupt/OCR'd PDF text. Keep tabs and line breaks
+# as legitimate prose whitespace; drop everything else from the C0 set.
+_PDF_BAD_CTRL_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F]")
+
 
 # ────────────────────────── Configuration ──────────────────────────────
 
@@ -1295,7 +1300,17 @@ class PyMuPdfParser:
                 if running_total >= self.max_chars:
                     break
             text = "\n\n".join(chunks).strip()
-            return text[: self.max_chars] if text else None
+            if not text:
+                return None
+            # Some PDFs (corrupted or OCR-generated) include literal NUL and
+            # other C0 control bytes in their text streams. These are valid
+            # in Python strings but rejected by Postgres TEXT/JSONB and break
+            # downstream JSON serialisation. Strip them at the source so
+            # every consumer (cache, LLM prompt, BrainKB Postgres write) is
+            # safe. Tabs/newlines/carriage-returns are kept — they're
+            # legitimate prose whitespace.
+            text = _PDF_BAD_CTRL_RE.sub("", text)
+            return text[: self.max_chars]
         except Exception as e:
             logger.info("pymupdf text extraction failed: %s", e)
             return None
