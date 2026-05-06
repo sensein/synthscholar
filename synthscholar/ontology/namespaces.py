@@ -3,10 +3,25 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import uuid
+from urllib.parse import quote
 
 from rdflib import Namespace, URIRef, BNode
 from rdflib.namespace import RDF, RDFS, OWL, XSD  # noqa: F401 — re-exported for callers
+
+# A real PubMed ID is purely numeric. Synthetic IDs minted by the OA fetcher
+# (e.g. ``doaj_<title slug>``, ``biorxiv_<doi tail>``, ``openalex_W123…``)
+# fail this check and route through the DOI / hash branch below — they were
+# never valid PMIDs and constructing ``https://pubmed.ncbi.nlm.nih.gov/<x>/``
+# from them produces malformed URLs (spaces, slashes in the path, etc.).
+_NUMERIC_PMID_RE = re.compile(r"^\d+$")
+
+# C0-set + space + a few RFC 3986 sub-delims that rdflib/pyoxigraph reject in
+# IRIs. Used as a final sanity gate before returning a constructed URI; if a
+# URI we built somehow still contains one of these, fall back to a hash-based
+# URN rather than emit broken Turtle that aborts the whole serialisation.
+_INVALID_IRI_CHARS_RE = re.compile(r"[\x00-\x20\"<>\\^`{|}]")
 
 # ── Ontology namespaces ────────────────────────────────────────────────────────
 SLR    = Namespace("https://w3id.org/slr-ontology/")
@@ -22,18 +37,59 @@ FOAF   = Namespace("http://xmlns.com/foaf/0.1/")
 DCT = DCTERMS
 
 
-def article_uri(article) -> URIRef:
-    """Mint a stable URI for an article.
-
-    Priority: PMID > DOI > title-hash blank substitute.
-    """
-    if article.pmid:
-        return URIRef(f"https://pubmed.ncbi.nlm.nih.gov/{article.pmid}/")
-    if article.doi:
-        doi = article.doi.lstrip("https://doi.org/").lstrip("doi:")
-        return URIRef(f"https://doi.org/{doi}")
-    slug = hashlib.md5(article.title.encode()).hexdigest()[:12]
+def _hash_fallback_uri(article) -> URIRef:
+    """Last-resort stable URN for an article when no usable real ID exists."""
+    seed = (
+        getattr(article, "pmid", None)
+        or getattr(article, "doi", None)
+        or getattr(article, "title", None)
+        or uuid.uuid4().hex
+    )
+    slug = hashlib.md5(str(seed).encode("utf-8", errors="replace")).hexdigest()[:12]
     return URIRef(f"urn:slr:article:{slug}")
+
+
+def article_uri(article) -> URIRef:
+    """Mint a stable, RFC 3987-valid IRI for an article.
+
+    Resolution priority:
+
+    1. **Numeric PMID** → ``https://pubmed.ncbi.nlm.nih.gov/<pmid>/``.
+       Synthetic IDs from non-PubMed sources (``doaj_<slug>``,
+       ``biorxiv_<doi-tail>``, ``openalex_W…``) are NOT valid PMIDs and
+       fall through to (2)/(3) — building a pubmed.ncbi URL from them
+       produced malformed IRIs that crashed the whole RDF serialiser.
+    2. **DOI** → ``https://doi.org/<doi>`` with the DOI percent-encoded so
+       characters that are illegal in IRIs (spaces, ``<``, ``>``, etc.) are
+       safely escaped.
+    3. **Title hash fallback** → ``urn:slr:article:<md5>``.
+
+    A final pass through ``_INVALID_IRI_CHARS_RE`` catches anything that
+    still slipped through and downgrades to the URN fallback so a single
+    dirty article can never abort the whole review serialisation.
+    """
+    pmid = (getattr(article, "pmid", None) or "").strip()
+    if pmid and _NUMERIC_PMID_RE.match(pmid):
+        candidate = URIRef(f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/")
+        if not _INVALID_IRI_CHARS_RE.search(str(candidate)):
+            return candidate
+
+    doi = (getattr(article, "doi", None) or "").strip()
+    if doi:
+        # Strip any URL-form prefix the DOI may have arrived with, then
+        # percent-encode the remainder. ``safe='/'`` keeps the legal slash
+        # delimiters that DOIs use as the prefix/suffix separator.
+        clean = doi
+        for prefix in ("https://doi.org/", "http://doi.org/", "doi:"):
+            if clean.lower().startswith(prefix):
+                clean = clean[len(prefix):]
+                break
+        encoded = quote(clean, safe="/")
+        candidate = URIRef(f"https://doi.org/{encoded}")
+        if not _INVALID_IRI_CHARS_RE.search(str(candidate)):
+            return candidate
+
+    return _hash_fallback_uri(article)
 
 
 def review_uri(protocol) -> URIRef:
