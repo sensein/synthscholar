@@ -37,9 +37,25 @@ def article_uri(article) -> URIRef:
 
 
 def review_uri(protocol) -> URIRef:
-    """Return the review URI: use protocol.review_id if set, else mint a UUID URI."""
-    if protocol.review_id:
-        return URIRef(protocol.review_id)
+    """Return an absolute IRI for the review.
+
+    Resolution rules:
+
+    - If ``protocol.review_id`` is already an absolute IRI (starts with a
+      recognised scheme like ``http``/``https``/``urn``/``doi``/``info``),
+      use it verbatim.
+    - If it's a bare ID like ``review_0001_20260505234027``, wrap it in a
+      ``urn:synthscholar:review:`` namespace so the resulting IRI is
+      RFC 3987-compliant (rdflib accepts a bare string as a relative IRI,
+      but strict RDF parsers — pyoxigraph, Oxigraph's Turtle parser —
+      reject relative IRIs with "No scheme found in an absolute IRI").
+    - If no ``review_id`` is set, mint a fresh ``urn:uuid:…``.
+    """
+    rid = (protocol.review_id or "").strip() if hasattr(protocol, "review_id") else ""
+    if rid:
+        if rid.startswith(("http://", "https://", "urn:", "doi:", "info:")):
+            return URIRef(rid)
+        return URIRef(f"urn:synthscholar:review:{rid}")
     return URIRef(f"urn:uuid:{uuid.uuid4()}")
 
 
