@@ -137,6 +137,8 @@ class Article(BaseModel):
     source: str = ""
     full_text: str = ""
     content_sha256: str = ""
+    full_text_source: str = ""  # provenance: which resolver produced the full text
+    full_text_retrieved_at: str = ""  # ISO-8601 timestamp of full-text retrieval
     hop_level: int = 0
     parent_id: str = ""
     inclusion_status: InclusionStatus = InclusionStatus.PENDING
@@ -198,6 +200,25 @@ class ExtractedEvidenceItem(BaseModel):
     section: str = Field(default="", description="Where in the article: abstract, methods, results, discussion")
     relevance: float = Field(default=0.5, ge=0.0, le=1.0, description="Relevance to the research question")
     is_quantitative: bool = Field(default=False, description="Contains effect sizes, p-values, CIs, etc.")
+    is_own_finding: bool = Field(
+        default=True,
+        description=(
+            "True only when the quote is THIS paper's own claim about its own "
+            "work — a result it measured, an outcome it observed, a conclusion "
+            "or limitation its authors draw. False for anything attributed to "
+            "another study (citation-borne findings), background/related-work "
+            "statements, general domain knowledge, or aims and future work "
+            "with no result attached. Spans marked False are discarded."
+        ),
+    )
+    attributed_to: str = Field(
+        default="",
+        description=(
+            "When is_own_finding is False, who the statement belongs to as the "
+            "article words it (e.g. 'Smith et al. 2019', 'prior work', "
+            "'reference [12]'). Empty for the paper's own findings."
+        ),
+    )
 
 
 class ArticleEvidenceExtraction(BaseModel):
@@ -473,6 +494,48 @@ class ReviewProtocol(BaseModel):
         le=20,
         description="Max concurrent LLM calls for per-article steps (extraction, RoB, charting, appraisal, narrative) and screening batches.",
     )
+    # ── Full-text reading budgets ───────────────────────────────────────────
+    # Per-article stages used to see only a hard prefix of the body, so
+    # Results/Discussion never reached the model. Evidence extraction now
+    # chunks the WHOLE stored full text; the single-prompt stages (RoB, data
+    # extraction, charting) get a head+tail window of `article_text_budget`.
+    evidence_chunk_chars: int = Field(
+        default=12000,
+        ge=1000,
+        description=(
+            "Characters of article full text per evidence-extraction call. Every "
+            "chunk of every article is processed, so the whole document is read; "
+            "smaller chunks mean more calls but finer-grained reading."
+        ),
+    )
+    evidence_chunk_overlap: int = Field(
+        default=400,
+        ge=0,
+        description="Characters repeated between consecutive evidence chunks so a finding spanning a cut is still readable.",
+    )
+    evidence_max_chars: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Hard cap on how much of each article's full text evidence extraction "
+            "reads (0 = the entire stored text). Set this to bound token cost on "
+            "very long documents."
+        ),
+    )
+    evidence_spans_per_article: int = Field(
+        default=8,
+        ge=1,
+        description="Maximum grounded evidence spans kept per included article.",
+    )
+    article_text_budget: int = Field(
+        default=16000,
+        ge=1000,
+        description=(
+            "Characters of full text given to the single-prompt per-article stages "
+            "(risk of bias, data extraction, charting). Longer bodies are windowed "
+            "to head + tail so methods and results both stay visible."
+        ),
+    )
     max_articles: Optional[int] = Field(
         default=None,
         ge=1,
@@ -524,6 +587,14 @@ class PRISMAFlowCounts(BaseModel):
     (PubMed / bioRxiv / medRxiv / related / hop) to its article count —
     populated when alternative providers (OpenAlex, Europe PMC, etc.) are
     wired in. Sum of all ``db_*`` values equals ``total_identified``.
+
+    The retrieval / screening-basis fields record *what each decision was
+    actually made on*: how many reports were obtained in full text, by which
+    route (open access, institutional EZproxy, user-supplied PDF), how many
+    eligibility decisions had the full text in front of them, and how many
+    fell back to the abstract. A review that included studies on abstracts
+    alone reads very differently from one that read every paper, so the
+    distinction is reported rather than left implicit.
     """
     db_pubmed: int = 0
     db_biorxiv: int = 0
@@ -543,14 +614,74 @@ class PRISMAFlowCounts(BaseModel):
     excluded_reasons: dict[str, int] = Field(default_factory=dict)
     included_synthesis: int = 0
 
+    # ── Retrieval and screening basis (PRISMA items 16a / 16b) ──────────────
+    full_text_retrieved: int = Field(
+        default=0,
+        description="Reports whose full text was obtained (any route).",
+    )
+    full_text_sources: dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            "Retrieval route → count, from Article.full_text_source: "
+            "'pmc_oa', 'europe_pmc_oa', 'unpaywall_pdf', 'openalex_pdf', "
+            "'semanticscholar_pdf', 'biorxiv_pdf', 'ezproxy_pdf' "
+            "(institutional access), 'user_supplied_pdf', 'cache'."
+        ),
+    )
+    assessed_on_full_text: int = Field(
+        default=0,
+        description="Eligibility decisions made with the full text available.",
+    )
+    assessed_on_abstract_only: int = Field(
+        default=0,
+        description=(
+            "Eligibility decisions made on the abstract because no full text "
+            "could be obtained. A high number here weakens the review and is "
+            "reported rather than hidden."
+        ),
+    )
+    excluded_reasons_title_abstract: dict[str, int] = Field(
+        default_factory=dict,
+        description="Exclusion reason → count at the title/abstract stage.",
+    )
+    excluded_reasons_full_text: dict[str, int] = Field(
+        default_factory=dict,
+        description="Exclusion reason → count at the eligibility stage.",
+    )
+    included_with_full_text: int = Field(
+        default=0,
+        description="Of the included studies, how many were read in full text.",
+    )
+    included_abstract_only: int = Field(
+        default=0,
+        description="Of the included studies, how many were included on abstract alone.",
+    )
+
 
 class ScreeningLogEntry(BaseModel):
-    """A recorded screening decision."""
+    """A recorded screening decision, including what it was judged on."""
     pmid: str
     title: str = ""
     decision: ScreeningDecisionType
     reason: str = ""
     stage: ScreeningStage
+    assessed_on: Literal["title_abstract", "full_text", "abstract_only"] = Field(
+        default="title_abstract",
+        description=(
+            "Evidence in front of the screener: 'title_abstract' at the "
+            "screening stage; at eligibility either 'full_text' (the report "
+            "was retrieved and read) or 'abstract_only' (no full text could "
+            "be obtained, so the decision rests on the abstract)."
+        ),
+    )
+    full_text_source: str = Field(
+        default="",
+        description=(
+            "Retrieval route behind a 'full_text' assessment — e.g. 'pmc_oa', "
+            "'unpaywall_pdf', 'ezproxy_pdf' (institutional access), "
+            "'user_supplied_pdf'. Empty when no full text was available."
+        ),
+    )
 
 
 class PRISMAReviewResult(BaseModel):

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PRISMA 2020 Systematic Review Agent — Standalone CLI
+SynthScholar — PRISMA 2020 Systematic Review CLI
 
 Usage:
     # Set your API key
@@ -46,7 +46,7 @@ from synthscholar.export import (
 ROB_TOOL_CHOICES = [t.value for t in RoBTool]
 
 
-OUTPUT_DIR = Path("prisma_results")
+OUTPUT_DIR = Path("synthscholar_results")
 
 
 def get_api_key(cli_value: str = "") -> str:
@@ -61,10 +61,41 @@ def get_api_key(cli_value: str = "") -> str:
     return key
 
 
+def build_ezproxy_config(args: argparse.Namespace):
+    """Build an EZProxyConfig from ``EZPROXY_*`` env vars plus CLI overrides.
+
+    Session cookies are read from the environment only — never from a flag,
+    because the full command line is stored verbatim in the run's
+    ``RunConfiguration.cli_invocation`` and would leak the credential into
+    every export.
+    """
+    from synthscholar.ezproxy import EZProxyConfig
+
+    cfg = EZProxyConfig.from_env()
+    if args.ezproxy_host:
+        cfg.host = args.ezproxy_host
+    if args.ezproxy_mode:
+        cfg.mode = args.ezproxy_mode
+    if args.ezproxy_cookie_file:
+        cfg.cookie_file = args.ezproxy_cookie_file
+    if args.ezproxy_delay is not None:
+        cfg.delay_seconds = args.ezproxy_delay
+    if args.ezproxy_max_requests is not None:
+        cfg.max_requests = args.ezproxy_max_requests
+    return cfg
+
+
+def describe_ezproxy(cfg) -> str:
+    """Human-readable readiness line for the configured proxy."""
+    from synthscholar.ezproxy import EZProxyFetcher
+
+    return EZProxyFetcher(config=cfg).status()
+
+
 def build_protocol_from_args(args: argparse.Namespace) -> ReviewProtocol:
     """Build ReviewProtocol from CLI arguments."""
     # Postgres caching: CLI flag wins, otherwise env var, otherwise empty (disabled).
-    pg_dsn = args.pg_dsn or os.environ.get("PRISMA_PG_DSN", "")
+    pg_dsn = args.pg_dsn or os.environ.get("SYNTHSCHOLAR_PG_DSN", "")
 
     # Per-group analysis: collapse repeated --group-question LABEL QUESTION
     # pairs into a single dict[label, list[questions]]. Same label can appear
@@ -89,6 +120,10 @@ def build_protocol_from_args(args: argparse.Namespace) -> ReviewProtocol:
         registration_number=args.registration or "",
         rob_tool=RoBTool(args.rob_tool),
         article_concurrency=args.concurrency,
+        evidence_chunk_chars=args.evidence_chunk_chars,
+        evidence_max_chars=args.evidence_max_chars,
+        evidence_spans_per_article=args.evidence_spans_per_article,
+        article_text_budget=args.article_text_budget,
         max_articles=args.max_articles if args.max_articles and args.max_articles > 0 else None,
         pg_dsn=pg_dsn,
         force_refresh=args.force_refresh,
@@ -213,7 +248,7 @@ async def run_review(args: argparse.Namespace):
         protocol = build_protocol_interactive()
         # Apply cache flags after the interactive build so users can still
         # combine `--interactive` with `--pg-dsn` etc.
-        protocol.pg_dsn = args.pg_dsn or os.environ.get("PRISMA_PG_DSN", "")
+        protocol.pg_dsn = args.pg_dsn or os.environ.get("SYNTHSCHOLAR_PG_DSN", "")
         protocol.force_refresh = args.force_refresh
         protocol.cache_threshold = args.cache_threshold
         protocol.cache_ttl_days = args.cache_ttl_days
@@ -253,6 +288,12 @@ async def run_review(args: argparse.Namespace):
     if args.core_key:
         cli_oa_keys["core"] = args.core_key
 
+    # Institutional access for paywalled articles. Credentials are env-only
+    # (EZPROXY_COOKIE / EZPROXY_COOKIE_FILE) — a session cookie passed on the
+    # command line would be captured verbatim in the run's provenance.
+    ezproxy_cfg = build_ezproxy_config(args)
+    print(f"  Institutional access: {describe_ezproxy(ezproxy_cfg)}")
+
     pipeline = PRISMAReviewPipeline(
         api_key=api_key,
         model_name=args.model,
@@ -264,6 +305,7 @@ async def run_review(args: argparse.Namespace):
         max_per_query=args.max_results,
         related_depth=args.related_depth,
         biorxiv_days=args.biorxiv_days,
+        ezproxy=ezproxy_cfg,
     )
 
     cb = None if args.auto else _cli_confirm
@@ -411,7 +453,7 @@ async def run_review(args: argparse.Namespace):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="PRISMA 2020 Systematic Review Agent (Pydantic AI)",
+        description="SynthScholar — PRISMA 2020 systematic review agent (Pydantic AI)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""\
 Examples:
@@ -488,10 +530,10 @@ Examples:
     parser.add_argument("--pg-dsn", type=str, default="",
                         help="PostgreSQL DSN that activates the protocol-similarity result cache, "
                              "the article store, and per-stage resumable checkpoints. "
-                             "Falls back to the PRISMA_PG_DSN env var. Empty disables Postgres caching.")
+                             "Falls back to the SYNTHSCHOLAR_PG_DSN env var. Empty disables Postgres caching.")
     parser.add_argument("--force-refresh", action="store_true",
                         help="Bypass any matching cache entry and overwrite it on completion. "
-                             "Only meaningful with --pg-dsn (or PRISMA_PG_DSN) set.")
+                             "Only meaningful with --pg-dsn (or SYNTHSCHOLAR_PG_DSN) set.")
     parser.add_argument("--cache-threshold", type=float, default=0.95,
                         help="Min protocol-similarity score (0.0–1.0) for a Postgres cache hit. "
                              "Default 0.95.")
@@ -503,6 +545,42 @@ Examples:
                         help="Max concurrent LLM calls for per-article steps (screening, extraction, RoB, charting, appraisal, narrative). Default: 5. Max: 20.")
     parser.add_argument("--max-articles", type=int, default=None, metavar="N",
                         help="After deduplication, rerank articles by relevance and keep only the top N. Useful for quick/test runs.")
+
+    # Full-text reading budgets — every included article is read end to end for
+    # evidence extraction; these bound how that reading is chunked and capped.
+    parser.add_argument("--evidence-chunk-chars", type=int, default=12000, metavar="N",
+                        help="Characters of full text per evidence-extraction call. "
+                             "Every chunk of every article is processed. Default: 12000.")
+    parser.add_argument("--evidence-max-chars", type=int, default=0, metavar="N",
+                        help="Cap on how much of each article's full text evidence "
+                             "extraction reads; 0 = the whole document. Default: 0.")
+    parser.add_argument("--evidence-spans-per-article", type=int, default=8, metavar="N",
+                        help="Max grounded evidence spans kept per included article. Default: 8.")
+    parser.add_argument("--article-text-budget", type=int, default=16000, metavar="N",
+                        help="Characters of full text given to risk-of-bias, data "
+                             "extraction and charting (head+tail window). Default: 16000.")
+
+    # Institutional access (EZproxy) for paywalled articles. The session cookie
+    # is env-only (EZPROXY_COOKIE / EZPROXY_COOKIE_FILE) so it never lands in
+    # the recorded command line.
+    parser.add_argument("--ezproxy-host", type=str, default="", metavar="HOST",
+                        help="Institutional EZproxy host (e.g. ezproxy.myuni.edu). "
+                             "Overrides $EZPROXY_HOST. Needs a session cookie in "
+                             "$EZPROXY_COOKIE_FILE or $EZPROXY_COOKIE.")
+    parser.add_argument("--ezproxy-mode", type=str, default="",
+                        choices=["hostname-suffix", "login-url"],
+                        help="URL rewrite convention your library uses. "
+                             "Default: hostname-suffix.")
+    parser.add_argument("--ezproxy-cookie-file", type=str, default="", metavar="PATH",
+                        help="Netscape cookies.txt exported from a browser session "
+                             "logged into the proxy. Overrides $EZPROXY_COOKIE_FILE.")
+    parser.add_argument("--ezproxy-delay", type=float, default=None, metavar="SECONDS",
+                        help="Delay between proxied requests. Default: 3.")
+    parser.add_argument("--ezproxy-max-requests", type=int, default=None, metavar="N",
+                        help="Per-run ceiling on proxied requests — keep it to the "
+                             "size of the review you are actually conducting. Default: 100.")
+    parser.add_argument("--ezproxy-status", action="store_true",
+                        help="Print whether institutional access is usable, then exit.")
 
     # Output
     parser.add_argument("--export", "-e", nargs="+", default=["md"],
@@ -580,6 +658,12 @@ Examples:
                         help="Run compare mode with 2+ models, e.g. anthropic/claude-sonnet-4 openai/gpt-4o")
 
     args = parser.parse_args()
+
+    # Diagnostic: report institutional-access readiness without running a review.
+    if args.ezproxy_status:
+        print(describe_ezproxy(build_ezproxy_config(args)))
+        return
+
     asyncio.run(run_review(args))
 
 

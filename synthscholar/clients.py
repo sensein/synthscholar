@@ -25,6 +25,7 @@ import hashlib
 import logging
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import TYPE_CHECKING
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -38,6 +39,9 @@ from ._json_safe import loads_response as _safe_json
 
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:  # avoids a runtime import cycle (ezproxy imports this module)
+    from .ezproxy import EZProxyConfig
 
 # C0 control bytes EXCEPT \t \n \r are illegal in Postgres TEXT/JSONB and
 # almost always indicate corrupt/OCR'd PDF text. Keep tabs and line breaks
@@ -103,7 +107,7 @@ def _resolve_email(email: Optional[str]) -> str:
 class Cache:
     """Persistent key-value cache backed by SQLite with TTL expiry."""
 
-    def __init__(self, db_path: str | Path = "prisma_agent_cache.db",
+    def __init__(self, db_path: str | Path = "synthscholar_cache.db",
                  ttl_hours: int = 72):
         self.ttl = timedelta(hours=ttl_hours)
         self.conn = sqlite3.connect(str(db_path), check_same_thread=False)
@@ -1335,6 +1339,10 @@ class FullTextResolver:
       2. bioRxiv / medRxiv direct PDF (when ``article.source`` is preprint).
       3. By DOI: Unpaywall → OpenAlex → Semantic Scholar (PDF URL discovery).
       4. Download the discovered PDF and parse with marker-pdf.
+      5. **EZproxy** — paywalled articles via the user's own institutional
+         session, when ``EZPROXY_HOST`` + a session cookie are configured.
+         Deliberately last: open access is always preferred, and this step
+         spends the user's institutional entitlement.
 
     Cached results are stored under namespace ``"resolved_fulltext"`` keyed by
     PMID (falling back to DOI).
@@ -1348,6 +1356,7 @@ class FullTextResolver:
         pdf_parser: Optional[PyMuPdfParser] = None,
         max_chars: int = 30000,
         timeout: int = 60,
+        ezproxy: "Optional[EZProxyConfig]" = None,
     ):
         api_keys = _resolve_api_keys(api_keys)
         # Stash the resolved dict so callers (e.g. compare-mode sub-pipelines)
@@ -1371,6 +1380,16 @@ class FullTextResolver:
             timeout=timeout, follow_redirects=True,
             headers={"User-Agent": f"SynthScholar/1.0 (mailto:{self.email})"},
         )
+        # Institutional access for paywalled articles. Reads EZPROXY_* env vars
+        # when no config is passed; stays inert unless a host *and* a session
+        # cookie are present, so nothing changes for users who don't set it up.
+        from .ezproxy import EZProxyConfig, EZProxyFetcher
+
+        self.ezproxy = EZProxyFetcher(
+            config=ezproxy if ezproxy is not None else EZProxyConfig.from_env(),
+            pdf_parser=self.pdf_parser,
+            max_chars=max_chars,
+        )
 
     # ── public API ──
 
@@ -1383,19 +1402,24 @@ class FullTextResolver:
         if self.cache and cache_key:
             c = self.cache.get("resolved_fulltext", cache_key)
             if c:
+                article.full_text_source = c.get("source", "cache")
                 return c.get("text")
 
         text = (
             self._try_europe_pmc(article)
             or self._try_preprint_pdf(article)
             or self._try_doi_chain(article)
+            or self._try_ezproxy(article)
         )
 
         if text:
             text = text[: self.max_chars]
             article.full_text = text
             if self.cache and cache_key:
-                self.cache.set("resolved_fulltext", cache_key, {"text": text})
+                self.cache.set(
+                    "resolved_fulltext", cache_key,
+                    {"text": text, "source": article.full_text_source},
+                )
         return text
 
     # ── individual strategies ──
@@ -1415,7 +1439,10 @@ class FullTextResolver:
         if not body:
             return None
         text = re.sub(r"<[^>]+>", " ", body[0])
-        return re.sub(r"\s+", " ", text).strip() or None
+        text = re.sub(r"\s+", " ", text).strip() or None
+        if text:
+            article.full_text_source = "europe_pmc_oa"
+        return text
 
     def _try_preprint_pdf(self, article: Article) -> Optional[str]:
         if not article.doi:
@@ -1427,7 +1454,10 @@ class FullTextResolver:
             url = self.medrxiv.pdf_url(article.doi)
         else:
             return None
-        return self._download_and_parse(url) if url else None
+        text = self._download_and_parse(url) if url else None
+        if text:
+            article.full_text_source = f"{src}_pdf"
+        return text
 
     def _try_doi_chain(self, article: Article) -> Optional[str]:
         if not article.doi:
@@ -1441,8 +1471,30 @@ class FullTextResolver:
             if pub and pub.pdf_url:
                 text = self._download_and_parse(pub.pdf_url)
                 if text:
+                    article.full_text_source = f"{provider.name}_pdf"
                     return text
         return None
+
+    def _try_ezproxy(self, article: Article) -> Optional[str]:
+        """Last resort: fetch a paywalled article through institutional access.
+
+        No-op unless EZproxy is configured (host + session cookie) — see
+        :mod:`synthscholar.ezproxy`. Requires a DOI: without one there is no
+        stable landing page to resolve through the gateway.
+        """
+        if not self.ezproxy.available or not article.doi:
+            return None
+        try:
+            result = self.ezproxy.fetch_text(doi=article.doi)
+        except Exception as e:
+            logger.info("EZproxy resolution failed for %s: %s", article.doi, e)
+            return None
+        if not result:
+            return None
+        text, source = result
+        article.full_text_source = source
+        logger.info("EZproxy retrieved full text for %s (%d chars)", article.doi, len(text))
+        return text
 
     def _download_and_parse(self, url: str) -> Optional[str]:
         """Download a PDF URL and parse it; defensive against Cloudflare-style

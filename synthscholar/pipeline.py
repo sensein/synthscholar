@@ -12,7 +12,7 @@ import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Callable, NamedTuple, Optional
+from typing import Callable, Literal, NamedTuple, Optional
 
 import logging
 
@@ -294,13 +294,32 @@ async def _parallel_ft_screening(
     concurrency: int,
     up: "Callable[[str], None]",
 ) -> tuple[list[Article], list[Article], list[ScreeningLogEntry]]:
-    """Run full-text eligibility screening on *articles* with *concurrency* parallel batches.
+    """Run eligibility screening on *articles* with *concurrency* parallel batches.
+
+    Every article that passed title/abstract screening is assessed here,
+    whether or not its full text was obtained: those with full text are judged
+    on the report (``assessed_on='full_text'``, with the retrieval route
+    recorded), those without are judged on the abstract
+    (``assessed_on='abstract_only'``). Silently including an unretrieved report
+    would put studies in the synthesis that nobody ever assessed.
+
+    Batches are smaller when full texts are present, because each article now
+    contributes a windowed body to the prompt rather than just an abstract.
 
     Returns (included, excluded, screening_log).
     """
-    batches = [articles[i:i + 10] for i in range(0, len(articles), 10)]
+    # Group by availability so a batch is homogeneous: full-text batches stay
+    # small (bodies in the prompt), abstract-only batches can be larger.
+    with_ft = [a for a in articles if (a.full_text or "").strip()]
+    without_ft = [a for a in articles if not (a.full_text or "").strip()]
+    batches: list[list[Article]] = [with_ft[i:i + 4] for i in range(0, len(with_ft), 4)]
+    batches += [without_ft[i:i + 10] for i in range(0, len(without_ft), 10)]
+
     sem = asyncio.Semaphore(concurrency)
     results: list[tuple[list[Article], list[ScreeningLogEntry], list[Article]]] = [None] * len(batches)  # type: ignore[list-item]
+
+    def _basis(art: Article) -> Literal["full_text", "abstract_only"]:
+        return "full_text" if (art.full_text or "").strip() else "abstract_only"
 
     async def _run(bidx: int, batch: list[Article]) -> None:
         async with sem:
@@ -309,13 +328,17 @@ async def _parallel_ft_screening(
             b_log: list[ScreeningLogEntry] = []
             try:
                 batch_result = await run_screening(batch, deps, "full_text")
+                decided: set[int] = set()
                 for dec in batch_result.decisions:
                     if 0 <= dec.index < len(batch):
                         art = batch[dec.index]
+                        decided.add(dec.index)
                         b_log.append(ScreeningLogEntry(
                             pmid=art.pmid, title=art.title,
                             decision=dec.decision, reason=dec.reason,
                             stage=ScreeningStage.FULL_TEXT,
+                            assessed_on=_basis(art),
+                            full_text_source=art.full_text_source,
                         ))
                         if dec.decision == ScreeningDecisionType.INCLUDE:
                             b_inc.append(art)
@@ -323,9 +346,31 @@ async def _parallel_ft_screening(
                             art.inclusion_status = InclusionStatus.EXCLUDED
                             art.exclusion_reason = dec.reason
                             b_exc.append(art)
+                # An article the model skipped is included, but the gap is
+                # logged rather than passed off as an assessment.
+                for idx, art in enumerate(batch):
+                    if idx not in decided:
+                        b_inc.append(art)
+                        b_log.append(ScreeningLogEntry(
+                            pmid=art.pmid, title=art.title,
+                            decision=ScreeningDecisionType.INCLUDE,
+                            reason="Not evaluated at eligibility — auto-included",
+                            stage=ScreeningStage.FULL_TEXT,
+                            assessed_on=_basis(art),
+                            full_text_source=art.full_text_source,
+                        ))
             except Exception as e:
-                up(f"  FT screening batch {bidx} failed ({e}), auto-including")
-                b_inc.extend(batch)
+                up(f"  Eligibility screening batch {bidx} failed ({e}), auto-including")
+                for art in batch:
+                    b_inc.append(art)
+                    b_log.append(ScreeningLogEntry(
+                        pmid=art.pmid, title=art.title,
+                        decision=ScreeningDecisionType.INCLUDE,
+                        reason=f"Auto-included (error: {str(e)[:50]})",
+                        stage=ScreeningStage.FULL_TEXT,
+                        assessed_on=_basis(art),
+                        full_text_source=art.full_text_source,
+                    ))
             results[bidx] = (b_inc, b_log, b_exc)
 
     await asyncio.gather(*[_run(i, b) for i, b in enumerate(batches)])
@@ -388,6 +433,59 @@ def _apply_per_db_tally(flow: PRISMAFlowCounts, all_articles: dict[str, Article]
     flow.db_other_sources = other
 
 
+def _tally_retrieval(flow: PRISMAFlowCounts, sought: list[Article]) -> None:
+    """Record how many reports were retrieved in full text, and by which route.
+
+    ``sought`` is the set that passed title/abstract screening — PRISMA's
+    "reports sought for retrieval". Mutates *flow* in place and fixes
+    ``not_retrieved`` to mean exactly *sought minus retrieved*.
+    """
+    retrieved = [a for a in sought if (a.full_text or "").strip()]
+    routes: dict[str, int] = {}
+    for a in retrieved:
+        key = a.full_text_source or "unknown"
+        routes[key] = routes.get(key, 0) + 1
+    flow.sought_fulltext = len(sought)
+    flow.full_text_retrieved = len(retrieved)
+    flow.full_text_sources = dict(sorted(routes.items(), key=lambda kv: -kv[1]))
+    flow.not_retrieved = len(sought) - len(retrieved)
+
+
+def _tally_screening_basis(
+    flow: PRISMAFlowCounts,
+    log: list[ScreeningLogEntry],
+    included: list[Article],
+) -> None:
+    """Record what each eligibility decision was judged on, and why studies fell out.
+
+    Separates exclusion reasons by stage (title/abstract vs eligibility) so the
+    PRISMA "reports excluded, with reasons" table reflects the stage the
+    decision was actually taken at.
+    """
+    ft_entries = [e for e in log if e.stage == ScreeningStage.FULL_TEXT]
+    flow.assessed_on_full_text = sum(1 for e in ft_entries if e.assessed_on == "full_text")
+    flow.assessed_on_abstract_only = sum(
+        1 for e in ft_entries if e.assessed_on == "abstract_only"
+    )
+
+    ta_reasons: dict[str, int] = defaultdict(int)
+    ft_reasons: dict[str, int] = defaultdict(int)
+    for e in log:
+        if e.decision != ScreeningDecisionType.EXCLUDE:
+            continue
+        reason = (e.reason or "Unspecified")[:80]
+        target = ta_reasons if e.stage == ScreeningStage.TITLE_ABSTRACT else ft_reasons
+        target[reason] += 1
+
+    def _top(d: dict[str, int]) -> dict[str, int]:
+        return dict(sorted(d.items(), key=lambda kv: -kv[1])[:12])
+
+    flow.excluded_reasons_title_abstract = _top(ta_reasons)
+    flow.excluded_reasons_full_text = _top(ft_reasons)
+    flow.included_with_full_text = sum(1 for a in included if (a.full_text or "").strip())
+    flow.included_abstract_only = len(included) - flow.included_with_full_text
+
+
 def _rerank_articles(articles: list[Article], question: str, max_n: int) -> list[Article]:
     """Return the top *max_n* articles ranked by heuristic relevance to *question*.
 
@@ -448,6 +546,7 @@ class PRISMAReviewPipeline:
         max_per_query: int = 20,
         related_depth: int = 1,
         biorxiv_days: int = 180,
+        ezproxy: "Optional[object]" = None,
     ):
         # `email` and entries in `api_keys` fall back to environment variables
         # inside FullTextResolver. Specifically:
@@ -458,8 +557,11 @@ class PRISMAReviewPipeline:
         self.pubmed = PubMedClient(api_key=ncbi_api_key, cache=self.cache)
         self.biorxiv = BioRxivClient(self.cache)
         self.medrxiv = MedRxivClient(self.cache)
+        # ``ezproxy`` (an EZProxyConfig) enables institutional access for
+        # paywalled articles; None means "read EZPROXY_* from the environment",
+        # which stays inert unless the user configured it.
         self.full_text_resolver = FullTextResolver(
-            email=email, api_keys=api_keys, cache=self.cache,
+            email=email, api_keys=api_keys, cache=self.cache, ezproxy=ezproxy,
         )
         # Multi-source OA discovery: wraps Europe PMC, OpenAlex, CrossRef,
         # DOAJ, Semantic Scholar, arXiv, and CORE behind a unified surface.
@@ -766,6 +868,9 @@ class PRISMAReviewPipeline:
                     for a in ta_included:
                         if a.pmid in cached_map and cached_map[a.pmid].full_text:
                             a.full_text = cached_map[a.pmid].full_text
+                            a.full_text_source = (
+                                cached_map[a.pmid].full_text_source or "article_store"
+                            )
                             prefilled += 1
                     if prefilled:
                         up(f"  Pre-filled {prefilled} full texts from article store")
@@ -779,6 +884,7 @@ class PRISMAReviewPipeline:
             for a in pmc_articles:
                 if a.pmc_id in texts:
                     a.full_text = texts[a.pmc_id]
+                    a.full_text_source = "pmc_oa"
             up(f"  Retrieved {len(texts)} full texts")
 
         # 8a. Multi-source full-text resolver for articles still missing full text.
@@ -787,6 +893,9 @@ class PRISMAReviewPipeline:
         unresolved = [a for a in ta_included if not a.full_text]
         if unresolved:
             up(f"Resolving full text for {len(unresolved)} remaining articles via OA chain...")
+            # Say plainly whether paywalled articles can be reached, so an
+            # abstract-only review isn't mistaken for a lack of literature.
+            up(f"  Institutional access: {self.full_text_resolver.ezproxy.status()}")
             resolved = 0
             for a in unresolved:
                 try:
@@ -796,10 +905,33 @@ class PRISMAReviewPipeline:
                     logger.info("Full-text resolver error on %s: %s", a.pmid, exc)
             up(f"  Resolver retrieved {resolved}/{len(unresolved)} additional full texts")
 
-        # 8a-bis. Compute SHA-256 content hashes for reproducibility.
+        # 8a-bis. Compute SHA-256 content hashes for reproducibility and stamp
+        # the retrieval time (used for provenance in RDF + the DB store).
+        from datetime import timezone as _tz
+        _now_iso = datetime.now(_tz.utc).isoformat()
         for a in ta_included:
             if a.full_text and not a.content_sha256:
                 a.content_sha256 = content_sha256(a.full_text)
+            if a.full_text and not a.full_text_retrieved_at:
+                a.full_text_retrieved_at = _now_iso
+
+        # 8a-ter. Durable per-article record of full-text availability. The
+        # earlier progress lines only report aggregate counts; this logs, for
+        # each included source, whether full text was obtained (and its size)
+        # vs. abstract-only — so a review's provenance can be audited later.
+        for a in ta_included:
+            if a.full_text:
+                logger.info(
+                    "Full-text AVAILABLE  pmid=%s pmc=%s doi=%s source=%s bytes=%d sha256=%s",
+                    a.pmid or "-", a.pmc_id or "-", a.doi or "-",
+                    a.full_text_source or "-",
+                    len(a.full_text.encode("utf-8")), a.content_sha256 or "-",
+                )
+            else:
+                logger.info(
+                    "Full-text MISSING    pmid=%s doi=%s (abstract-only=%s)",
+                    a.pmid or "-", a.doi or "-", bool(a.abstract),
+                )
 
         # 8b. Persist all fetched articles to ArticleStore for future reuse
         if art_store:
@@ -809,11 +941,18 @@ class PRISMAReviewPipeline:
             except Exception as exc:
                 logger.warning("ArticleStore upsert failed (%s) — continuing.", exc)
 
-        flow.not_retrieved = len(ta_included) - len(
-            [a for a in ta_included if a.full_text or a.abstract]
-        )
+        # Retrieval outcome: how many reports were obtained, by which route
+        # (open access, institutional EZproxy, user-supplied PDF) and how many
+        # could not be retrieved at all.
+        _tally_retrieval(flow, ta_included)
+        up(f"  Full text: {flow.full_text_retrieved}/{flow.sought_fulltext} retrieved"
+           + (f" — {', '.join(f'{k}: {v}' for k, v in flow.full_text_sources.items())}"
+              if flow.full_text_sources else ""))
+        if flow.not_retrieved:
+            up(f"  {flow.not_retrieved} report(s) not retrieved — these are assessed "
+               f"on abstract only")
 
-        # ── 9. Full-text eligibility screening ──
+        # ── 9. Eligibility screening (on the full text where available) ──
         ft_included: list[Article] = []
         if _ckpt_step >= 9:
             ft_included = [Article(**a) for a in _ckpt.get("ft_included", [])]
@@ -821,15 +960,14 @@ class PRISMAReviewPipeline:
             flow = PRISMAFlowCounts(**_ckpt["flow"]) if "flow" in _ckpt else flow
             up("Loaded FT screening from checkpoint (step 9)")
         else:
-            ft_articles = [a for a in ta_included if a.full_text]
-            no_ft = [a for a in ta_included if not a.full_text]
-            ft_included = list(no_ft)
             ft_excluded: list[Article] = []
-
-            if ft_articles:
-                up(f"Full-text eligibility screening ({len(ft_articles)} articles, concurrency={proto.article_concurrency})...")
+            if ta_included:
+                up(f"Eligibility screening ({len(ta_included)} articles: "
+                   f"{flow.full_text_retrieved} on full text, "
+                   f"{flow.not_retrieved} on abstract only, "
+                   f"concurrency={proto.article_concurrency})...")
                 _ft_inc, _ft_exc, _ft_log = await _parallel_ft_screening(
-                    ft_articles, self.deps, proto.article_concurrency, up,
+                    ta_included, self.deps, proto.article_concurrency, up,
                 )
                 ft_included.extend(_ft_inc)
                 ft_excluded.extend(_ft_exc)
@@ -847,8 +985,12 @@ class PRISMAReviewPipeline:
             flow.excluded_reasons = dict(
                 sorted(reason_counts.items(), key=lambda x: -x[1])[:8]
             )
+            # Per-stage reasons + what each eligibility decision was judged on.
+            _tally_screening_basis(flow, all_screening, ft_included)
 
-            up(f"Final included: {flow.included_synthesis} articles")
+            up(f"Final included: {flow.included_synthesis} articles "
+               f"({flow.included_with_full_text} read in full text, "
+               f"{flow.included_abstract_only} on abstract only)")
             await _save_ckpt(9, {
                 "ft_included": [a.model_dump() for a in ft_included],
                 "screening_log": [e.model_dump() for e in all_screening],
@@ -1661,20 +1803,27 @@ class PRISMAReviewPipeline:
             for a in pmc_articles:
                 if a.pmc_id in texts:
                     a.full_text = texts[a.pmc_id]
+                    a.full_text_source = "pmc_oa"
             up(f"  Retrieved {len(texts)} full texts")
 
-        flow.not_retrieved = len(ta_included) - len([a for a in ta_included if a.full_text or a.abstract])
+        # Retrieval outcome by route (user-supplied PDFs, EZproxy, OA, …).
+        _tally_retrieval(flow, ta_included)
+        up(f"  Full text: {flow.full_text_retrieved}/{flow.sought_fulltext} available"
+           + (f" — {', '.join(f'{k}: {v}' for k, v in flow.full_text_sources.items())}"
+              if flow.full_text_sources else ""))
 
-        # 9. Full-text eligibility screening
-        ft_articles = [a for a in ta_included if a.full_text]
-        no_ft = [a for a in ta_included if not a.full_text]
-        ft_included = list(no_ft)
+        # 9. Eligibility screening — every article that passed title/abstract,
+        # judged on its full text where available and on the abstract where not.
+        ft_included = []
         ft_excluded: list[Article] = []
 
-        if ft_articles:
-            up(f"Full-text eligibility screening ({len(ft_articles)} articles, concurrency={proto.article_concurrency})...")
+        if ta_included:
+            up(f"Eligibility screening ({len(ta_included)} articles: "
+               f"{flow.full_text_retrieved} on full text, "
+               f"{flow.not_retrieved} on abstract only, "
+               f"concurrency={proto.article_concurrency})...")
             _ft_inc_c, _ft_exc_c, _ft_log_c = await _parallel_ft_screening(
-                ft_articles, self.deps, proto.article_concurrency, up,
+                ta_included, self.deps, proto.article_concurrency, up,
             )
             ft_included.extend(_ft_inc_c)
             ft_excluded.extend(_ft_exc_c)
@@ -1689,8 +1838,11 @@ class PRISMAReviewPipeline:
             r = a.exclusion_reason[:60] if a.exclusion_reason else "Unspecified"
             reason_counts[r] += 1
         flow.excluded_reasons = dict(sorted(reason_counts.items(), key=lambda x: -x[1])[:8])
+        _tally_screening_basis(flow, all_screening, ft_included)
 
-        up(f"Final included: {flow.included_synthesis} articles")
+        up(f"Final included: {flow.included_synthesis} articles "
+           f"({flow.included_with_full_text} read in full text, "
+           f"{flow.included_abstract_only} on abstract only)")
 
         if not ft_included:
             return PRISMAReviewResult(

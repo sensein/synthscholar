@@ -10,7 +10,12 @@ A multi-agent system for automated, PRISMA-2020-guided systematic literature rev
   
 - **PRISMA 2020 pipeline** — 18 async steps and 16 specialised pydantic-ai agents, from search-strategy generation through two-stage screening, evidence extraction, RoB, data charting, critical appraisal, narrative rows, grounded synthesis, GRADE (per outcome, run concurrently), and a structured abstract with PRISMA flow counts.  
 - **Multi-source OA discovery (default fan-out)** — every review run dispatches **per-provider tuned queries** in parallel across 10 providers: PubMed (MeSH + field tags), bioRxiv / medRxiv (free-text), Europe PMC (Lucene + EuPMC tags), OpenAlex, CrossRef, DOAJ, Semantic Scholar, arXiv (with `cat:` / `ti:` operators), and CORE. The search-strategy agent emits a separate query list for each provider so PubMed gets MeSH-anchored Boolean queries while bioRxiv gets free-text — empty lists are encouraged when a provider would just add noise. Unpaywall stays as a DOI-only full-text resolver. Providers without an API key (e.g. CORE) are silently skipped. Per-database identification numbers land on `result.flow.db_*` (named buckets) and `result.flow.db_other_sources` (the OA providers).  
-- **Full-text resolver chain** — for each included article, tries PMC OA → Europe PMC OA-XML → preprint PDF (canonical `{doi}v{N}.full.pdf`, Cloudflare-aware) → DOI resolvers (Unpaywall → OpenAlex → Semantic Scholar) and parses any reachable PDF with [PyMuPDF](https://pymupdf.readthedocs.io/).  
+- **Full-text resolver chain** — for each included article, tries PMC OA → Europe PMC OA-XML → preprint PDF (canonical `{doi}v{N}.full.pdf`, Cloudflare-aware) → DOI resolvers (Unpaywall → OpenAlex → Semantic Scholar) → **institutional access via EZproxy** (opt-in, last resort) and parses any reachable PDF with [PyMuPDF](https://pymupdf.readthedocs.io/).  
+- **Institutional access for paywalled papers** — with `EZPROXY_HOST` and a browser-exported session cookie, subscription articles are fetched through the reviewer's own library entitlement, so they are read in full rather than screened on an abstract. Serialised, delayed and capped per run; credentials are environment-only and never recorded. See [Institutional access](#institutional-access-ezproxy).  
+- **Whole-document reading** — evidence extraction chunks each article's full text and processes **every** chunk, so Results and Discussion are read, not just the opening pages; risk of bias, data extraction and charting get a head+tail window of the body. Budgets are configurable (`--evidence-chunk-chars`, `--evidence-max-chars`, `--article-text-budget`).  
+- **First-party evidence only** — extracted spans are the paper's *own* claims about its *own* work. Findings a paper attributes to another study (citation-borne results, related-work statements, background figures) are labelled and discarded, so the synthesis cites each study for what it actually found.  
+- **Full-text-based eligibility screening** — the eligibility stage reads the retrieved report (methods and results), not a second pass over the abstract. Every screened-in record is assessed, including those whose full text could not be obtained: those are judged on the abstract, recorded as `assessed_on="abstract_only"`, and never silently included.  
+- **Retrieval + screening-basis provenance** — how many reports were retrieved and by which route (`pmc_oa`, `unpaywall_pdf`, `ezproxy_pdf`, `user_supplied_pdf`, …), how many eligibility decisions were made on full text vs abstract, the basis of every included study, and exclusion reasons split by stage. Reported in the Markdown, in `result.flow`, and as triples in the Turtle.  
 - **Source grounding** — every evidence span is fuzzy-matched back to its source article; ungrounded text is dropped.  
 - **Process provenance** — every result records its full configuration (presence-only env-var capture, never values), every plan iteration with operator feedback, every search query / citation hop, and one-line tool-call summaries plus token / latency telemetry per LLM call. Each step is tagged with its iteration mode (zero-shot vs `iterative_with_human_feedback` / `iterative_with_fallback` / `hierarchical_reduce` / etc.). See the [Provenance guide](https://github.com/sensein/synthscholar/blob/main/docs/guides/provenance.md).  
 - **Parallel map-reduce synthesis** — for corpora that exceed a per-call char budget, articles are sharded into char-budgeted batches that run in parallel; partials are merged via an LLM (synthesis) or deterministically (thematic synthesis).  
@@ -127,7 +132,57 @@ synthscholar \
   --semantic-scholar-key "..." \
   --core-key "..."
 ```  
-  
+
+### Institutional access (EZproxy)
+
+Open-access routes cover a minority of the literature in most fields. For the
+rest, a reviewer entitled to a paper through their institution can let the
+resolver use **their own library session**, so paywalled articles are read in
+full instead of screened on an abstract.
+
+```bash
+export EZPROXY_HOST=ezproxy.myuniversity.edu   # from your library's off-campus links
+export EZPROXY_MODE=hostname-suffix            # or login-url
+export EZPROXY_COOKIE_FILE=~/ezproxy-cookies.txt   # Netscape cookies.txt from a logged-in browser
+export EZPROXY_DELAY=3                         # seconds between requests
+export EZPROXY_MAX_REQUESTS=100                # per-run ceiling
+
+synthscholar --ezproxy-status                  # "EZproxy ready via … / not configured"
+synthscholar --title "..." --auto              # EZproxy is used automatically when configured
+```
+
+Two rewrite conventions are supported — match whichever your library uses:
+
+| Mode | Example |
+|---|---|
+| `hostname-suffix` (most common) | `https://www-sciencedirect-com.ezproxy.uni.edu/…` |
+| `login-url` | `https://ezproxy.uni.edu/login?url=https://www.sciencedirect.com/…` |
+
+CLI equivalents: `--ezproxy-host`, `--ezproxy-mode`, `--ezproxy-cookie-file`,
+`--ezproxy-delay`, `--ezproxy-max-requests`.
+
+How it behaves:
+
+- **Last in the cascade.** Open access is always tried first; the proxy is only
+  used for what remains, and only when a host *and* a cookie are present.
+- **You log in with a browser, not the tool.** Institutional SSO with MFA can't
+  be scripted responsibly, so export the session cookies instead. They expire; a
+  login-page bounce is detected and reported rather than mistaken for a paywall.
+- **Credentials never leave your environment.** There is deliberately no
+  `--ezproxy-cookie` flag: the CLI invocation is stored verbatim in
+  `RunConfiguration.cli_invocation`, so a cookie passed there would land in every
+  export. Provenance records only *whether* a credential was present
+  (`EZPROXY_HOST` / `EZPROXY_COOKIE` / `EZPROXY_COOKIE_FILE` presence booleans).
+- **Retrieved articles are marked** `full_text_source="ezproxy_pdf"`, which flows
+  into the PRISMA retrieval table, `result.flow.full_text_sources`, and the RDF
+  export — so a review can show which papers were read via subscription access.
+
+**Stay within your licence.** Requests are serialised, delayed and capped, using
+your own entitlement — the equivalent of you opening each paper. Systematic bulk
+downloading breaches most publisher agreements and can get an institution's
+access suspended, so keep `EZPROXY_MAX_REQUESTS` to the size of the review you
+are actually conducting and check your library's terms if unsure.
+
 ### 3. Run a review (Python)  
   
 ```python  
@@ -158,11 +213,26 @@ print(f"PubMed={f.db_pubmed} bioRxiv={f.db_biorxiv} medRxiv={f.db_medrxiv} "
 # "semantic_scholar", "arxiv", "core".  
 for art in result.included_articles[:3]:  
  print(f"  {art.pmid} ← {art.source}")  
+
+# Retrieval + screening basis (PRISMA items 16a / 16b)
+print(f"full text: {f.full_text_retrieved}/{f.sought_fulltext} retrieved "
+      f"({f.not_retrieved} not retrieved) via {f.full_text_sources}")
+print(f"eligibility judged on: {f.assessed_on_full_text} full text, "
+      f"{f.assessed_on_abstract_only} abstract only")
+print(f"included: {f.included_with_full_text} read in full, "
+      f"{f.included_abstract_only} on abstract alone")
+print(f"excluded at screening: {f.excluded_reasons_title_abstract}")
+print(f"excluded at eligibility: {f.excluded_reasons_full_text}")
+for entry in result.screening_log[:3]:
+    print(f"  {entry.pmid} {entry.decision.value} at {entry.stage.value} "
+          f"on {entry.assessed_on} ({entry.full_text_source or 'no full text'}): {entry.reason}")
 ```  
   
 Every auth field falls back to its env var when omitted, so the same call works in dev (everything in env) and in production (explicit dict from a secret manager).  
   
 Every result carries full process provenance — `result.run_configuration` (model, package version, env-var presence — never values), `result.plan_iterations` (every plan version + operator feedback), `result.search_iterations` (each query, citation hop, related-articles round), and `result.agent_invocations` (per-call token counts, retries, tool-call summary, prompt snapshot). Per-publication source attribution lives on `Article.source`; per-database PRISMA identification numbers live on `result.flow` (`db_pubmed`, `db_biorxiv`, `db_medrxiv`, `db_related`, `db_hops`, plus `db_other_sources: dict[str, int]` for any provider not in the named set). The Markdown / Turtle / JSON-LD exporters surface this; PostgreSQL persists the full trail to a `review_telemetry` row when migration 005 is applied.  
+
+**Retrieval and screening basis.** `result.flow` also records what the review actually read: `full_text_retrieved` / `not_retrieved`, `full_text_sources` (route → count, including `ezproxy_pdf` for institutional access and `user_supplied_pdf` for a reviewer-supplied corpus), `assessed_on_full_text` / `assessed_on_abstract_only`, `included_with_full_text` / `included_abstract_only`, and exclusion reasons split by stage (`excluded_reasons_title_abstract`, `excluded_reasons_full_text`). Each `ScreeningLogEntry` carries the same per-decision detail (`assessed_on`, `full_text_source`, `reason`). The Markdown gains a **Full-text access and screening basis** section, and the Turtle emits `slr:full_text_retrieved`, `slr:assessed_on_full_text`, `slr:assessed_on_abstract_only`, `slr:full_text_route_record`, `slr:exclusion_reason_full_text`, and one `slr:ScreeningDecisionRecord` per decision — so "23 of 25 read in full text, 2 included on abstract alone" is queryable rather than buried.  
   
 For full PICO specification, search-strategy approval flow, exporters, and resumable runs, see the documentation.  
   
@@ -570,33 +640,33 @@ Run the migrations once against your DSN before first use:
   
 ```bash  
 # Run database migrations (in order)
-psql "$PRISMA_PG_DSN" -f synthscholar/cache/migrations/001_initial.sql
-psql "$PRISMA_PG_DSN" -f synthscholar/cache/migrations/002_add_sharing.sql
-psql "$PRISMA_PG_DSN" -f synthscholar/cache/migrations/003_add_pipeline_checkpoints.sql
+psql "$SYNTHSCHOLAR_PG_DSN" -f synthscholar/cache/migrations/001_initial.sql
+psql "$SYNTHSCHOLAR_PG_DSN" -f synthscholar/cache/migrations/002_add_sharing.sql
+psql "$SYNTHSCHOLAR_PG_DSN" -f synthscholar/cache/migrations/003_add_pipeline_checkpoints.sql
 ```  
   
 ### CLI  
   
 ```bash  
 # Set database connection
-export PRISMA_PG_DSN="postgresql://localhost/synthscholar"
+export SYNTHSCHOLAR_PG_DSN="postgresql://localhost/synthscholar"
 
 # Run (second run with same/near-duplicate protocol will hit cache)
-synthscholar --title "..." --pg-dsn "$PRISMA_PG_DSN"
-synthscholar --title "..." --pg-dsn "$PRISMA_PG_DSN"
+synthscholar --title "..." --pg-dsn "$SYNTHSCHOLAR_PG_DSN"
+synthscholar --title "..." --pg-dsn "$SYNTHSCHOLAR_PG_DSN"
 
 # Force fresh run (bypass cache and overwrite entry)
-synthscholar --title "..." --pg-dsn "$PRISMA_PG_DSN" --force-refresh
+synthscholar --title "..." --pg-dsn "$SYNTHSCHOLAR_PG_DSN" --force-refresh
 
 # Tune cache similarity + expiration
 synthscholar \
   --title "..." \
-  --pg-dsn "$PRISMA_PG_DSN" \
+  --pg-dsn "$SYNTHSCHOLAR_PG_DSN" \
   --cache-threshold 0.90 \
   --cache-ttl-days 60
 ```  
   
-`--pg-dsn` defaults to the `PRISMA_PG_DSN` environment variable if not provided. The `--no-cache` flag only disables the temporary SQLite cache used during a single run—it does not affect Postgres caching.
+`--pg-dsn` defaults to the `SYNTHSCHOLAR_PG_DSN` environment variable if not provided. The `--no-cache` flag only disables the temporary SQLite cache used during a single run—it does not affect Postgres caching.
   
 ### Python  
   
@@ -635,7 +705,7 @@ Once Postgres caching is enabled, all fetched articles (including full text when
 Run the optional FTS / pgvector migration once:  
   
 ```bash  
-psql "$PRISMA_PG_DSN" -f synthscholar/cache/migrations/004_add_embeddings.sql
+psql "$SYNTHSCHOLAR_PG_DSN" -f synthscholar/cache/migrations/004_add_embeddings.sql
 ```  
   
 Migration 004 adds:  

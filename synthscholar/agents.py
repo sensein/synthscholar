@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re as _re
 from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
@@ -37,6 +38,7 @@ from .models import (
     Article,
     BatchEvidenceExtraction,
     EvidenceSpan,
+    ExtractedEvidenceItem,
     DataChartingRubric,
     PRISMANarrativeRow,
     CriticalAppraisalRubric,
@@ -282,11 +284,27 @@ screening_agent = Agent(
 You are a systematic review screener. Evaluate each article against
 the inclusion/exclusion criteria.
 
-At title_abstract stage: be INCLUSIVE (when in doubt, include).
-At full_text stage: be more STRICT.
+At title_abstract stage: be INCLUSIVE (when in doubt, include). You are
+working from title and abstract only, so exclude only on grounds the
+abstract makes unambiguous.
+
+At full_text stage: be STRICT, and judge on the report itself. Each article
+arrives with either its retrieved full text or an explicit
+"FULL TEXT NOT AVAILABLE" marker.
+- With full text: base the decision on what the paper actually did —
+  population, design, comparator, and whether it reports the review's
+  outcome. Check the methods and results, not just the abstract's framing.
+  Cite the specific detail that decided it (e.g. "n=12 case series, below
+  the 20-participant minimum"; "outcome reported only as a composite").
+- With FULL TEXT NOT AVAILABLE: decide on the abstract, and begin the
+  reason with "Abstract only — " so the basis is on the record. Exclude on
+  this basis only when the abstract itself is decisive; otherwise include
+  and let the limitation be reported.
 
 For each article, return a decision with index, include/exclude, reason,
-and relevance_score (0-1).
+and relevance_score (0-1). The reason is quoted in the PRISMA
+exclusion-reasons table, so make it specific and self-contained — never
+"does not meet criteria" alone.
 
 You MUST return a decision for EVERY article provided.
 """,
@@ -572,23 +590,52 @@ evidence_extraction_agent = Agent(
     deps_type=AgentDeps,
     system_prompt="""\
 You are an evidence extraction specialist for systematic reviews.
-Given a batch of research articles and a research question, extract
-the most relevant evidence spans from each article.
+You receive one part of one article's text plus the research question, and
+extract the evidence spans that part contains.
 
-For each article, identify:
-- Key claims, findings, and conclusions relevant to the research question
-- Quantitative results (effect sizes, p-values, confidence intervals, sample sizes)
-- Methodological details that affect evidence quality
-- Any contradictions or limitations noted by the authors
+FIRST-PARTY ONLY — this is the rule that matters most.
+Extract only what THIS paper claims about ITS OWN work: results it measured,
+outcomes it observed, comparisons it ran, conclusions its authors draw about
+their own findings, and limitations they acknowledge about their own study.
+
+REJECT — do not extract, or mark is_own_finding=false and name the source in
+attributed_to:
+- Findings attributed to other studies: "Smith et al. reported 91% accuracy",
+  "previous work has shown…", "accuracy of 0.88 has been reported [12]".
+  A number that belongs to another paper is NOT this paper's evidence, even
+  though it appears in this paper's text.
+- Background and related-work statements, prevalence/burden framing, and
+  general domain knowledge ("depression affects 280 million people").
+- Aims, hypotheses, and future work with no result attached ("we aim to…",
+  "future studies should…").
+- Definitions, dataset descriptions from third parties, and citations of
+  methods without this paper's own outcome.
+
+A useful test: if the sentence would still be true had this study never been
+run, it is not this study's evidence.
+
+For the parts you keep, prioritise:
+- The paper's own quantitative results (effect sizes, accuracy / sensitivity /
+  specificity / AUC, p-values, confidence intervals, sample sizes)
+- Its primary and secondary outcome statements
+- Methodological details of THIS study that affect how much its result can be
+  trusted (design, validation scheme, blinding, sample composition)
+- Contradictions or limitations the authors state about their own results
 
 Rules:
-- Quote or closely paraphrase the original text — do NOT fabricate
-- Score relevance 0-1 based on how directly the evidence addresses the question
-- Flag quantitative evidence (is_quantitative=true)
-- Identify the section (abstract, methods, results, discussion)
-- Provide a brief claim label for each evidence span
-- Extract 2-5 spans per article, prioritizing the most relevant
-- Skip articles with no relevant evidence (return empty evidence list)
+- Quote the article's own words verbatim where possible; a close paraphrase is
+  acceptable. Never fabricate, never merge two sentences into one quote, never
+  round or restate a number differently from the source.
+- is_own_finding=true only for this paper's own claims; false otherwise, with
+  attributed_to naming whose statement it is.
+- Score relevance 0-1 by how directly the span addresses the research question.
+- Flag quantitative spans (is_quantitative=true).
+- Name the section the span came from (abstract, methods, results, discussion,
+  conclusion, limitations) — use the heading the text itself shows.
+- Extract every distinct first-party finding in the part you were given, up to
+  6 spans. Do not pad: if this part is references, acknowledgements, or pure
+  background, return an empty evidence list for the article.
+- Report the article under the exact PMID given in the prompt.
 """,
     retries=AGENT_VALIDATION_RETRIES,
     name="evidence_extractor",
@@ -631,13 +678,45 @@ async def run_screening(
     deps: AgentDeps,
     stage: str = "title_abstract",
 ) -> ScreeningBatchResult:
-    """Screen a batch of articles."""
-    articles_text = "\n\n".join(
-        f"[{i}] PMID:{a.pmid}\nTitle: {a.title}\n"
-        f"Abstract: {(a.abstract or 'N/A')[:600]}\n"
-        f"Year: {a.year} | Journal: {a.journal}"
-        for i, a in enumerate(articles)
-    )
+    """Screen a batch of articles.
+
+    At ``stage="full_text"`` each article's **retrieved full text** is included
+    in the prompt (windowed head+tail, budget shared across the batch), so the
+    eligibility decision is made on the report rather than on a second reading
+    of the abstract. Articles whose full text could not be obtained carry an
+    explicit ``FULL TEXT NOT AVAILABLE`` marker — the screener is told to
+    decide on the abstract and to say so, and the caller records the basis on
+    the screening log.
+    """
+    from .text_windows import DEFAULT_ARTICLE_BUDGET, window_text
+
+    full_text_stage = stage == "full_text"
+    per_article_budget = 0
+    if full_text_stage:
+        budget = getattr(deps.protocol, "article_text_budget", DEFAULT_ARTICLE_BUDGET)
+        # Share the prompt budget across the batch, with a floor so a large
+        # batch still shows enough of each paper to judge eligibility.
+        per_article_budget = max(4000, budget // max(1, len(articles)))
+
+    blocks: list[str] = []
+    for i, a in enumerate(articles):
+        block = (
+            f"[{i}] PMID:{a.pmid}\nTitle: {a.title}\n"
+            f"Abstract: {(a.abstract or 'N/A')[:600]}\n"
+            f"Year: {a.year} | Journal: {a.journal}"
+        )
+        if full_text_stage:
+            body = window_text(a.full_text or "", per_article_budget)
+            if body:
+                block += (
+                    f"\nFull text (retrieved via {a.full_text_source or 'unknown route'}):"
+                    f"\n{body}"
+                )
+            else:
+                block += "\nFULL TEXT NOT AVAILABLE — decide on the abstract."
+        blocks.append(block)
+
+    articles_text = "\n\n".join(blocks)
     model = deps.model or build_model(deps.api_key, deps.model_name)
     result = await run_traced(
         screening_agent,
@@ -651,6 +730,19 @@ async def run_screening(
     return result.output
 
 
+def _article_body(article: Article, deps: AgentDeps) -> str:
+    """Full text for a single-prompt stage, windowed to keep head **and** tail.
+
+    A hard prefix (the old ``full_text[:2000]``) shows the model the title page
+    and introduction and hides the results — see
+    :mod:`synthscholar.text_windows`.
+    """
+    from .text_windows import DEFAULT_ARTICLE_BUDGET, window_text
+
+    budget = getattr(deps.protocol, "article_text_budget", DEFAULT_ARTICLE_BUDGET)
+    return window_text(article.full_text or "", budget) or "Not available"
+
+
 async def run_risk_of_bias(article: Article, deps: AgentDeps) -> RiskOfBiasResult:
     """Assess risk of bias for a single study."""
     model = deps.model or build_model(deps.api_key, deps.model_name)
@@ -658,7 +750,7 @@ async def run_risk_of_bias(article: Article, deps: AgentDeps) -> RiskOfBiasResul
         rob_agent,
         f"Title: {article.title}\n"
         f"Abstract: {article.abstract[:2000]}\n"
-        f"Full text: {(article.full_text or 'Not available')[:2000]}",
+        f"Full text: {_article_body(article, deps)}",
         deps=deps,
         model=model,
         step_name="rob_assessment",
@@ -679,7 +771,7 @@ async def run_data_extraction(
         data_extraction_agent,
         f"Title: {article.title}\n"
         f"Abstract: {article.abstract[:2500]}\n"
-        f"Full text: {(article.full_text or 'Not available')[:3000]}\n\n"
+        f"Full text: {_article_body(article, deps)}\n\n"
         f"Data items to extract: {', '.join(data_items)}",
         deps=deps,
         model=model,
@@ -823,84 +915,198 @@ async def run_limitations(
     return result.output
 
 
+# Openers that mark a sentence as another study's claim regardless of how the
+# model labelled it. Deliberately narrow — only phrasings that cannot be the
+# paper's own result — so first-party evidence is never dropped by accident.
+_THIRD_PARTY_LEAD_RE = _re.compile(
+    r"^\W*(?:"
+    r"previous(?:ly)?\s+(?:studies|work|research|reports?|findings?)"
+    r"|prior\s+(?:studies|work|research|reports?)"
+    r"|earlier\s+(?:studies|work|reports?|research)"
+    r"|(?:several|many|most|other|numerous)\s+(?:studies|authors|works|papers)"
+    r"|it\s+(?:has|had)\s+been\s+(?:shown|reported|demonstrated|suggested|observed|found)"
+    r"|(?:has|have)\s+been\s+(?:shown|reported|demonstrated|suggested)\s+"
+    r"|according\s+to\s+"
+    r"|the\s+literature\s+(?:suggests|reports|shows)"
+    r"|existing\s+(?:studies|work|approaches|methods)"
+    r")",
+    _re.I,
+)
+
+
+def _is_first_party(item: "ExtractedEvidenceItem") -> tuple[bool, str]:
+    """Is this span the article's own claim about its own work?
+
+    Returns ``(keep, reason_when_dropped)``. Two independent gates: the
+    model's own ``is_own_finding`` label, then a conservative regex on
+    attribution openers that the label sometimes misses.
+    """
+    if not item.is_own_finding:
+        who = item.attributed_to or "another source"
+        return False, f"attributed to {who}"
+    if _THIRD_PARTY_LEAD_RE.match(item.quote or ""):
+        return False, "third-party attribution phrasing"
+    return True, ""
+
+
 async def run_evidence_extraction(
     articles: list[Article],
     deps: AgentDeps,
-    batch_size: int = 5,
     concurrency: int = 5,
+    *,
+    chunk_chars: int | None = None,
+    chunk_overlap: int | None = None,
+    max_chars: int | None = None,
+    spans_per_article: int | None = None,
 ) -> list[EvidenceSpan]:
-    """Extract evidence spans from articles using LLM agent.
+    """Extract first-party evidence spans, reading each article in full.
 
-    Processes articles in parallel batches and converts the structured output
-    into a flat list of EvidenceSpan objects.
+    Every article's stored full text is split into sequential overlapping
+    chunks (:func:`synthscholar.text_windows.chunk_text`) and **every chunk is
+    processed**, so Results, Discussion and Conclusion are read rather than
+    just the opening pages. One agent call handles one chunk of one article,
+    which keeps the PMID attribution exact and the prompt focused.
+
+    Spans the model marks as belonging to another study — or that open with an
+    unmistakable third-party attribution — are discarded: a systematic review
+    must synthesise what each paper found, not what it cites.
+
+    Budgets default to the protocol's ``evidence_chunk_chars`` /
+    ``evidence_chunk_overlap`` / ``evidence_max_chars`` /
+    ``evidence_spans_per_article``; pass them explicitly to override.
     """
     import asyncio as _asyncio
 
-    model = deps.model or build_model(deps.api_key, deps.model_name)
-    batches = [articles[i:i + batch_size] for i in range(0, len(articles), batch_size)]
-    n_batches = len(batches)
-    batch_spans: list[list[EvidenceSpan]] = [[] for _ in batches]
-    sem = _asyncio.Semaphore(concurrency)
-    _ev_done = [0]
+    from .text_windows import (
+        DEFAULT_CHUNK_CHARS, DEFAULT_CHUNK_OVERLAP, chunk_text,
+    )
 
-    async def _run_batch(bidx: int, batch: list[Article]) -> None:
+    proto = deps.protocol
+    chunk_chars = chunk_chars if chunk_chars is not None else getattr(
+        proto, "evidence_chunk_chars", DEFAULT_CHUNK_CHARS)
+    chunk_overlap = chunk_overlap if chunk_overlap is not None else getattr(
+        proto, "evidence_chunk_overlap", DEFAULT_CHUNK_OVERLAP)
+    max_chars = max_chars if max_chars is not None else getattr(
+        proto, "evidence_max_chars", 0)
+    spans_per_article = spans_per_article if spans_per_article is not None else getattr(
+        proto, "evidence_spans_per_article", 8)
+
+    model = deps.model or build_model(deps.api_key, deps.model_name)
+
+    # One work item per (article, chunk). Articles without full text still get
+    # one item so their abstract is mined.
+    work: list[tuple[Article, int, int, str]] = []
+    for art in articles:
+        chunks = chunk_text(
+            art.full_text or "",
+            chunk_chars=chunk_chars,
+            overlap=chunk_overlap,
+            max_chars=max_chars,
+        ) or [""]
+        for ci, chunk in enumerate(chunks):
+            work.append((art, ci, len(chunks), chunk))
+
+    n_items = len(work)
+    item_spans: list[list[EvidenceSpan]] = [[] for _ in work]
+    dropped = {"third_party": 0, "unlabelled_pmid": 0}
+    sem = _asyncio.Semaphore(concurrency)
+    _done = [0]
+    logger.info(
+        "evidence_extraction_start articles=%d chunks=%d chunk_chars=%d",
+        len(articles), n_items, chunk_chars,
+    )
+
+    async def _run_item(idx: int, art: Article, ci: int, n_ch: int, chunk: str) -> None:
         async with sem:
-            articles_text = "\n\n".join(
-                f"=== Article {i} (PMID:{a.pmid}) ===\n"
-                f"Title: {a.title}\n"
-                f"Authors: {a.authors} ({a.year})\n"
-                f"Abstract: {(a.abstract or 'N/A')[:1000]}\n"
-                f"Full text excerpt: {(a.full_text or 'N/A')[:2000]}"
-                for i, a in enumerate(batch)
+            part = (
+                f"Part {ci + 1} of {n_ch} of the article's full text"
+                if n_ch > 1 else "The article's full text"
             )
-            pmids = ", ".join(a.pmid for a in batch)
-            _rem_start = n_batches - _ev_done[0]
-            logger.info(
-                "evidence_batch_start batch=%d/%d articles=[%s] remaining_batches=%d",
-                bidx + 1, n_batches, pmids, _rem_start,
+            body = chunk or "Not available — use the abstract only."
+            prompt = (
+                f"=== Article (PMID:{art.pmid}) ===\n"
+                f"Title: {art.title}\n"
+                f"Authors: {art.authors} ({art.year})\n"
+                f"Journal: {art.journal}\n"
+                f"Abstract: {(art.abstract or 'N/A')[:2000]}\n\n"
+                f"--- {part} ---\n{body}\n\n"
+                f"Extract this article's OWN evidence from the part above. "
+                f"Report it under PMID:{art.pmid}."
             )
             try:
                 result = await run_traced(
                     evidence_extraction_agent,
-                    f"Extract evidence from these {len(batch)} articles:\n\n{articles_text}",
+                    prompt,
                     deps=deps,
                     model=model,
                     step_name="evidence_extraction",
                     iteration_mode="validated_against_source",
-                    batch_index=bidx,
+                    target_pmid=art.pmid,
+                    batch_index=idx,
                 )
-                extraction = result.output
                 spans: list[EvidenceSpan] = []
-                for art_ev in extraction.articles:
-                    art = next((a for a in batch if a.pmid == art_ev.pmid), None)
+                for art_ev in result.output.articles:
+                    # Single-article prompt: trust the article we sent, not the
+                    # PMID echoed back (models occasionally reformat it).
+                    if art_ev.pmid and art_ev.pmid != art.pmid:
+                        dropped["unlabelled_pmid"] += 1
                     for ev in art_ev.evidence:
+                        keep, why = _is_first_party(ev)
+                        if not keep:
+                            dropped["third_party"] += 1
+                            logger.debug(
+                                "evidence_span_dropped pmid=%s reason=%s quote=%.80s",
+                                art.pmid, why, ev.quote,
+                            )
+                            continue
                         spans.append(EvidenceSpan(
                             text=ev.quote,
-                            paper_pmid=art_ev.pmid,
-                            paper_title=art.title if art else "",
+                            paper_pmid=art.pmid,
+                            paper_title=art.title,
                             section=ev.section,
                             relevance_score=ev.relevance,
                             claim=ev.claim,
-                            doi=art.doi if art else "",
+                            doi=art.doi,
                         ))
-                batch_spans[bidx] = spans
-            except Exception:
-                pass
+                item_spans[idx] = spans
+            except Exception as exc:
+                logger.warning(
+                    "evidence extraction failed for %s chunk %d/%d: %s",
+                    art.pmid, ci + 1, n_ch, exc,
+                )
             finally:
-                _ev_done[0] += 1
-                _rem = n_batches - _ev_done[0]
+                _done[0] += 1
                 logger.info(
-                    "evidence_batch_done batch=%d/%d spans_so_far=%d remaining_batches=%d",
-                    bidx + 1, n_batches,
-                    sum(len(s) for s in batch_spans),
-                    _rem,
+                    "evidence_chunk_done %d/%d pmid=%s part=%d/%d spans=%d",
+                    _done[0], n_items, art.pmid, ci + 1, n_ch,
+                    len(item_spans[idx]),
                 )
 
-    await _asyncio.gather(*[_run_batch(i, b) for i, b in enumerate(batches)])
+    await _asyncio.gather(*[_run_item(i, a, ci, n, c) for i, (a, ci, n, c) in enumerate(work)])
 
-    all_spans = [span for spans in batch_spans for span in spans]
+    # Keep the strongest spans per article, then drop near-duplicates that the
+    # chunk overlap can produce.
+    per_article: dict[str, list[EvidenceSpan]] = {}
+    for spans in item_spans:
+        for s in spans:
+            per_article.setdefault(s.paper_pmid, []).append(s)
+
+    all_spans: list[EvidenceSpan] = []
+    for pmid, spans in per_article.items():
+        spans.sort(key=lambda x: x.relevance_score, reverse=True)
+        # 0.85 rather than the default 0.7: the only duplicates expected here
+        # come from the chunk overlap and are near-identical, while two genuine
+        # findings from one paper ("sensitivity was 0.91…" / "specificity was
+        # 0.88…") share enough function words to trip a looser threshold.
+        all_spans.extend(_deduplicate_spans(spans, threshold=0.85)[:spans_per_article])
+
     all_spans.sort(key=lambda x: x.relevance_score, reverse=True)
-    return _deduplicate_spans(all_spans)
+    logger.info(
+        "evidence_extraction_done spans=%d articles_with_evidence=%d/%d "
+        "dropped_third_party=%d",
+        len(all_spans), len(per_article), len(articles), dropped["third_party"],
+    )
+    return all_spans
 
 
 def _deduplicate_spans(spans: list[EvidenceSpan], threshold: float = 0.7) -> list[EvidenceSpan]:
@@ -1358,7 +1564,7 @@ async def run_data_charting(
         f"Journal: {article.journal}\n"
         f"DOI: {article.doi}\n"
         f"Abstract: {article.abstract[:2500]}\n"
-        f"Full text: {(article.full_text or 'Not available')[:4000]}"
+        f"Full text: {_article_body(article, deps)}"
         + custom_block
         + format_block
         + field_constraint_block

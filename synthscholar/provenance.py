@@ -40,7 +40,12 @@ TRACKED_ENV_VARS: tuple[str, ...] = (
     "SYNTHSCHOLAR_EMAIL",
     "SEMANTIC_SCHOLAR_API_KEY",
     "CORE_API_KEY",
-    "PRISMA_PG_DSN",
+    "SYNTHSCHOLAR_PG_DSN",
+    # Institutional access (see synthscholar.ezproxy). Only presence is
+    # recorded — a session cookie must never reach an export.
+    "EZPROXY_HOST",
+    "EZPROXY_COOKIE",
+    "EZPROXY_COOKIE_FILE",
 )
 
 # Maximum characters of a captured prompt to keep on the in-memory result
