@@ -1480,6 +1480,236 @@ slr:SynthesisFields a owl:Class ;
     skos:definition "Section G — synthesis, meta-analysis and evidence certainty fields." ;
     skos:inScheme slr: .
 
+slr:RetrievalRouteCount a owl:Class ;
+    rdfs:label "RetrievalRouteCount" ;
+    skos:definition "A count of reports whose full text was obtained via one retrieval route. Distinguishes open-access routes from institutional subscription access (ezproxy_pdf) and reviewer-supplied PDFs (user_supplied_pdf)." ;
+    skos:inScheme slr: .
+
+slr:report_count a owl:DatatypeProperty ;
+    rdfs:label "report_count" ;
+    skos:definition "Number of reports obtained via this route." ;
+    skos:inScheme slr: .
+
+slr:ExclusionReasonCount a owl:Class ;
+    rdfs:label "ExclusionReasonCount" ;
+    skos:definition "A count of reports excluded for one stated reason at one screening stage." ;
+    skos:inScheme slr: .
+
+slr:ScreeningDecisionRecord a owl:Class ;
+    rdfs:label "ScreeningDecisionRecord" ;
+    skos:definition "A single recorded screening decision: which report, at which stage, with what outcome, and — critically — what evidence the decision was made on. The audit trail behind the aggregate PRISMA counts; it answers whether a study was included after someone read the paper or only its abstract." ;
+    skos:inScheme slr: .
+
+slr:screening_stage a owl:DatatypeProperty ;
+    rdfs:label "screening_stage" ;
+    skos:definition "Stage at which this decision was taken." ;
+    skos:inScheme slr: .
+
+slr:assessed_on a owl:DatatypeProperty ;
+    rdfs:label "assessed_on" ;
+    skos:definition "Evidence the decision was made on." ;
+    skos:inScheme slr: .
+
+slr:decision_rationale a owl:DatatypeProperty ;
+    rdfs:label "decision_rationale" ;
+    skos:definition "Reviewer's or agent's stated reason for the decision, as recorded." ;
+    skos:inScheme slr: .
+
+slr:RunConfiguration a owl:Class ;
+    rdfs:label "RunConfiguration" ;
+    skos:definition "Snapshot of the configuration that produced a review run, captured at start so a result is reproducible from its own provenance. Credential values are never stored — only their presence." ;
+    skos:inScheme slr: .
+
+slr:package_version a owl:DatatypeProperty ;
+    rdfs:label "package_version" ;
+    skos:definition "Version of the software that produced the run." ;
+    skos:inScheme slr: .
+
+slr:cli_invocation a owl:DatatypeProperty ;
+    rdfs:label "cli_invocation" ;
+    skos:definition "Command line the run was started with." ;
+    skos:inScheme slr: .
+
+slr:env_var_record a owl:ObjectProperty ;
+    rdfs:label "env_var_record" ;
+    skos:definition "Presence records for the environment variables the run depends on." ;
+    skos:inScheme slr: .
+
+slr:EnvVarPresence a owl:Class ;
+    rdfs:label "EnvVarPresence" ;
+    skos:definition "Whether a named environment variable was set for a run. Records presence only, never the value, so API keys and session cookies cannot leak into an exported graph." ;
+    skos:inScheme slr: .
+
+slr:env_var_name a owl:DatatypeProperty ;
+    rdfs:label "env_var_name" ;
+    skos:definition "Name of the environment variable." ;
+    skos:inScheme slr: .
+
+slr:env_var_present a owl:DatatypeProperty ;
+    rdfs:label "env_var_present" ;
+    skos:definition "True when the variable was set." ;
+    skos:inScheme slr: .
+
+slr:SearchIteration a owl:Class ;
+    rdfs:label "SearchIteration" ;
+    skos:definition "One round of literature search — an initial query, a citation hop, or a related-articles expansion." ;
+    skos:inScheme slr: .
+
+slr:iteration_index a owl:DatatypeProperty ;
+    rdfs:label "iteration_index" ;
+    skos:definition "Position of this round in the search sequence." ;
+    skos:inScheme slr: .
+
+slr:iteration_kind a owl:DatatypeProperty ;
+    rdfs:label "iteration_kind" ;
+    skos:definition "Kind of round: initial_query, citation_hop, or related_articles." ;
+    skos:inScheme slr: .
+
+slr:database a owl:DatatypeProperty ;
+    rdfs:label "database" ;
+    skos:definition "Database or provider searched in this round." ;
+    skos:inScheme slr: .
+
+slr:search_query a owl:DatatypeProperty ;
+    rdfs:label "search_query" ;
+    skos:definition "Query executed in this round." ;
+    skos:inScheme slr: .
+
+slr:EvidenceAnnotation a owl:Class ;
+    rdfs:label "EvidenceAnnotation" ;
+    skos:definition "An evidence span extracted from an included source and annotated with the claim it supports. Only the source's own findings are recorded — claims a paper attributes to another study belong to that study, not this one." ;
+    skos:inScheme slr: .
+
+slr:claim_label a owl:DatatypeProperty ;
+    rdfs:label "claim_label" ;
+    skos:definition "Claim the quoted span supports or refutes." ;
+    skos:inScheme slr: .
+
+slr:relevance_score a owl:DatatypeProperty ;
+    rdfs:label "relevance_score" ;
+    skos:definition "Relevance of the span to the review question, 0.0–1.0." ;
+    skos:inScheme slr: .
+
+slr:duplicates_removed a owl:DatatypeProperty ;
+    rdfs:label "duplicates_removed" ;
+    skos:definition "Duplicate records removed before screening (PRISMA 2020 item 16a)." ;
+    skos:inScheme slr: .
+
+slr:screened_title_abstract a owl:DatatypeProperty ;
+    rdfs:label "screened_title_abstract" ;
+    skos:definition "Records screened at the title/abstract stage." ;
+    skos:inScheme slr: .
+
+slr:excluded_title_abstract a owl:DatatypeProperty ;
+    rdfs:label "excluded_title_abstract" ;
+    skos:definition "Records excluded at the title/abstract stage." ;
+    skos:inScheme slr: .
+
+slr:sought_fulltext a owl:DatatypeProperty ;
+    rdfs:label "sought_fulltext" ;
+    skos:definition "Reports sought for retrieval after title/abstract screening." ;
+    skos:inScheme slr: .
+
+slr:full_text_retrieved a owl:DatatypeProperty ;
+    rdfs:label "full_text_retrieved" ;
+    skos:definition "Reports whose full text was successfully obtained, by any route (open access, institutional subscription access, or reviewer-supplied PDF)." ;
+    skos:inScheme slr: .
+
+slr:not_retrieved a owl:DatatypeProperty ;
+    rdfs:label "not_retrieved" ;
+    skos:definition "Reports sought but not retrieved; equals sought_fulltext minus full_text_retrieved. These are assessed on their abstract alone." ;
+    skos:inScheme slr: .
+
+slr:assessed_eligibility a owl:DatatypeProperty ;
+    rdfs:label "assessed_eligibility" ;
+    skos:definition "Reports assessed for eligibility." ;
+    skos:inScheme slr: .
+
+slr:excluded_eligibility a owl:DatatypeProperty ;
+    rdfs:label "excluded_eligibility" ;
+    skos:definition "Reports excluded at the eligibility stage." ;
+    skos:inScheme slr: .
+
+slr:assessed_on_full_text a owl:DatatypeProperty ;
+    rdfs:label "assessed_on_full_text" ;
+    skos:definition "Eligibility decisions made with the full report available." ;
+    skos:inScheme slr: .
+
+slr:assessed_on_abstract_only a owl:DatatypeProperty ;
+    rdfs:label "assessed_on_abstract_only" ;
+    skos:definition "Eligibility decisions made on the abstract because no full text could be obtained. A high count weakens the review and is reported explicitly." ;
+    skos:inScheme slr: .
+
+slr:included_with_full_text a owl:DatatypeProperty ;
+    rdfs:label "included_with_full_text" ;
+    skos:definition "Included studies that were read in full text." ;
+    skos:inScheme slr: .
+
+slr:included_abstract_only a owl:DatatypeProperty ;
+    rdfs:label "included_abstract_only" ;
+    skos:definition "Included studies admitted on their abstract alone, without their full text." ;
+    skos:inScheme slr: .
+
+slr:included_synthesis a owl:DatatypeProperty ;
+    rdfs:label "included_synthesis" ;
+    skos:definition "Studies included in the synthesis." ;
+    skos:inScheme slr: .
+
+slr:full_text_route_record a owl:ObjectProperty ;
+    rdfs:label "full_text_route_record" ;
+    skos:definition "Per-route counts of how the reports' full texts were obtained." ;
+    skos:inScheme slr: .
+
+slr:exclusion_reason_title_abstract a owl:ObjectProperty ;
+    rdfs:label "exclusion_reason_title_abstract" ;
+    skos:definition "Reasons records were excluded at the title/abstract stage, with counts." ;
+    skos:inScheme slr: .
+
+slr:exclusion_reason_full_text a owl:ObjectProperty ;
+    rdfs:label "exclusion_reason_full_text" ;
+    skos:definition "Reasons reports were excluded at the eligibility stage, with counts." ;
+    skos:inScheme slr: .
+
+slr:screening_decision_record a owl:ObjectProperty ;
+    rdfs:label "screening_decision_record" ;
+    skos:definition "Per-decision screening audit trail for this review." ;
+    skos:inScheme slr: .
+
+slr:search_iteration_record a owl:ObjectProperty ;
+    rdfs:label "search_iteration_record" ;
+    skos:definition "Search rounds executed for this review — initial queries, citation hops, and related-article expansions." ;
+    skos:inScheme slr: .
+
+slr:evidence_spans a owl:ObjectProperty ;
+    rdfs:label "evidence_spans" ;
+    skos:definition "Evidence annotations (oa:Annotation) extracted from the included sources." ;
+    skos:inScheme slr: .
+
+slr:content_sha256 a owl:DatatypeProperty ;
+    rdfs:label "content_sha256" ;
+    skos:definition "SHA-256 of the source's retrieved full text, for content-addressed verification that the analysed text is the text that was retrieved." ;
+    skos:inScheme slr: .
+
+slr:risk_of_bias_assessment a owl:ObjectProperty ;
+    rdfs:label "risk_of_bias_assessment" ;
+    skos:definition "Risk of bias assessment recorded for this source." ;
+    skos:inScheme slr: .
+
+<https://w3id.org/slr-ontology/AssessmentBasisEnum#title_abstract> a owl:Class ;
+    rdfs:label "title_abstract" ;
+    skos:definition "Title and abstract only, at the screening stage." ;
+    skos:inScheme slr: .
+
+<https://w3id.org/slr-ontology/AssessmentBasisEnum#full_text> a owl:Class ;
+    rdfs:label "full_text" ;
+    skos:definition "The retrieved full text of the report." ;
+    skos:inScheme slr: .
+
+<https://w3id.org/slr-ontology/AssessmentBasisEnum#abstract_only> a owl:Class ;
+    rdfs:label "abstract_only" ;
+    skos:definition "The abstract alone, at the eligibility stage, because no full text could be obtained." ;
+    skos:inScheme slr: .
+
 <https://w3id.org/slr-ontology/ArtifactKindEnum#configuration> a owl:Class ;
     rdfs:label "configuration" ;
     rdfs:subClassOf slr:ArtifactKindEnum .
@@ -3377,6 +3607,16 @@ slr:fields_changed a owl:DatatypeProperty ;
 slr:flags a owl:ObjectProperty ;
     rdfs:label "flags" ;
     skos:definition "Methodological or quality flags." ;
+    skos:inScheme slr: .
+
+slr:full_text_artifact a owl:ObjectProperty ;
+    rdfs:label "full_text_artifact" ;
+    skos:definition "Stored full-text artifact (kind source_text_extract) retrieved for this source. Present only when full text was obtained; its absence marks an abstract-only inclusion." ;
+    skos:inScheme slr: .
+
+slr:full_text_source a owl:DatatypeProperty ;
+    rdfs:label "full_text_source" ;
+    skos:definition "Provenance of the artifact content — which resolver / provider produced it (e.g. pmc_oa, europe_pmc_oa, unpaywall_pdf, biorxiv_pdf, openalex_pdf, semanticscholar_pdf, article_store, cache). Empty when the origin was not recorded." ;
     skos:inScheme slr: .
 
 slr:funding_sources a owl:DatatypeProperty ;

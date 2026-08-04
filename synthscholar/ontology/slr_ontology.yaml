@@ -119,6 +119,21 @@ enums:
       appraisal:
         description: Quality or critical appraisal stage.
 
+  AssessmentBasisEnum:
+    description: >-
+      Evidence a screening decision was made on. Distinguishes a decision taken
+      with the full report in hand from one taken on the abstract because the
+      report could not be retrieved.
+    permissible_values:
+      title_abstract:
+        description: Title and abstract only, at the screening stage.
+      full_text:
+        description: The retrieved full text of the report.
+      abstract_only:
+        description: >-
+          The abstract alone, at the eligibility stage, because no full text
+          could be obtained for the report.
+
   DatabaseEnum:
     description: Bibliographic database or information source searched.
     permissible_values:
@@ -1036,6 +1051,13 @@ classes:
     slots:
       - was_derived_from
     attributes:
+      full_text_artifact:
+        description: >-
+          Stored full-text artifact (kind source_text_extract) retrieved for
+          this source. Present only when full text was obtained; its absence
+          marks an abstract-only inclusion.
+        range: StoredArtifact
+        inlined: true
       charting_record:
         description: Current data charting record for this source.
         range: ChartingRecord
@@ -1058,6 +1080,13 @@ classes:
         description: Risk of bias assessment for this source.
         range: RiskOfBiasAssessment
         inlined: true
+      risk_of_bias_assessment:
+        description: Risk of bias assessment recorded for this source.
+        range: RiskOfBiasAssessment
+      content_sha256:
+        description: >-
+          SHA-256 of the source's retrieved full text, for content-addressed
+          verification that the analysed text is the text that was retrieved.
 
   # 13. ExcludedSource
   ExcludedSource:
@@ -1693,6 +1722,14 @@ classes:
       content_size_bytes:
         description: Size of the artifact content in bytes.
         range: integer
+      full_text_source:
+        description: >-
+          Provenance of the artifact content — which resolver / provider
+          produced it (e.g. pmc_oa, europe_pmc_oa, unpaywall_pdf, biorxiv_pdf,
+          openalex_pdf, semanticscholar_pdf, ezproxy_pdf for institutional
+          subscription access, user_supplied_pdf for a reviewer-supplied
+          corpus, article_store, cache). Empty when the origin was not
+          recorded.
       created_at_time:
         description: Time at which the artifact was stored.
         range: datetime
@@ -1748,6 +1785,124 @@ classes:
       session_date:
         description: Date and time the session was conducted.
         range: datetime
+
+  # 35. RetrievalRouteCount
+  RetrievalRouteCount:
+    description: >-
+      A count of reports whose full text was obtained via one retrieval route.
+      Distinguishes open-access routes from institutional subscription access
+      (ezproxy_pdf) and reviewer-supplied PDFs (user_supplied_pdf).
+    attributes:
+      full_text_source:
+        description: >-
+          Retrieval route being counted (e.g. pmc_oa, unpaywall_pdf,
+          ezproxy_pdf, user_supplied_pdf).
+      report_count:
+        description: Number of reports obtained via this route.
+        range: integer
+
+  # 36. ExclusionReasonCount
+  ExclusionReasonCount:
+    description: >-
+      A count of reports excluded for one stated reason at one screening
+      stage.
+    attributes:
+      exclusion_reason:
+        description: The stated reason for exclusion.
+      report_count:
+        description: Number of reports excluded for this reason.
+        range: integer
+
+  # 37. ScreeningDecisionRecord
+  ScreeningDecisionRecord:
+    description: >-
+      A single recorded screening decision: which report, at which stage, with
+      what outcome, and — critically — what evidence the decision was made on.
+      The audit trail behind the aggregate PRISMA counts; it answers whether a
+      study was included after someone read the paper or only its abstract.
+    class_uri: prov:Activity
+    attributes:
+      screening_stage:
+        description: Stage at which this decision was taken.
+        range: ScreeningStageEnum
+      decision:
+        description: Outcome of the decision (include or exclude).
+      assessed_on:
+        description: Evidence the decision was made on.
+        range: AssessmentBasisEnum
+      full_text_source:
+        description: >-
+          Retrieval route behind a full-text assessment; empty when no full
+          text was available.
+      decision_rationale:
+        description: Reviewer's or agent's stated reason for the decision, as recorded.
+      exclusion_reason:
+        description: Reason for exclusion; empty for an inclusion.
+
+  # 38. RunConfiguration
+  RunConfiguration:
+    description: >-
+      Snapshot of the configuration that produced a review run, captured at
+      start so a result is reproducible from its own provenance. Credential
+      values are never stored — only their presence.
+    class_uri: prov:Entity
+    attributes:
+      model_name:
+        description: Model used for the run.
+      package_version:
+        description: Version of the software that produced the run.
+      cli_invocation:
+        description: Command line the run was started with.
+      env_var_record:
+        description: Presence records for the environment variables the run depends on.
+        multivalued: true
+        range: EnvVarPresence
+
+  # 39. EnvVarPresence
+  EnvVarPresence:
+    description: >-
+      Whether a named environment variable was set for a run. Records presence
+      only, never the value, so API keys and session cookies cannot leak into
+      an exported graph.
+    attributes:
+      env_var_name:
+        description: Name of the environment variable.
+      env_var_present:
+        description: True when the variable was set.
+        range: boolean
+
+  # 40. SearchIteration
+  SearchIteration:
+    description: >-
+      One round of literature search — an initial query, a citation hop, or a
+      related-articles expansion.
+    class_uri: prov:Activity
+    attributes:
+      iteration_index:
+        description: Position of this round in the search sequence.
+        range: integer
+      iteration_kind:
+        description: >-
+          Kind of round: initial_query, citation_hop, or related_articles.
+      database:
+        description: Database or provider searched in this round.
+      search_query:
+        description: Query executed in this round.
+
+  # 41. EvidenceAnnotation
+  EvidenceAnnotation:
+    description: >-
+      An evidence span extracted from an included source and annotated with
+      the claim it supports. Only the source's own findings are recorded —
+      claims a paper attributes to another study belong to that study, not
+      this one.
+    class_uri: oa:Annotation
+    attributes:
+      claim_label:
+        description: Claim the quoted span supports or refutes.
+      relevance_score:
+        description: Relevance of the span to the review question, 0.0–1.0.
+        range: float
 
   # 34. SystematicReview (tree_root)
   SystematicReview:
@@ -1842,3 +1997,89 @@ classes:
         description: Funding sources for the review.
       competing_interests:
         description: Competing or conflicting interests of the review team.
+      duplicates_removed:
+        description: Duplicate records removed before screening (PRISMA 2020 item 16a).
+        range: integer
+      screened_title_abstract:
+        description: Records screened at the title/abstract stage.
+        range: integer
+      excluded_title_abstract:
+        description: Records excluded at the title/abstract stage.
+        range: integer
+      sought_fulltext:
+        description: Reports sought for retrieval after title/abstract screening.
+        range: integer
+      full_text_retrieved:
+        description: >-
+          Reports whose full text was successfully obtained, by any route
+          (open access, institutional subscription access, or
+          reviewer-supplied PDF).
+        range: integer
+      not_retrieved:
+        description: >-
+          Reports sought but not retrieved; equals sought_fulltext minus
+          full_text_retrieved. These are assessed on their abstract alone.
+        range: integer
+      assessed_eligibility:
+        description: Reports assessed for eligibility.
+        range: integer
+      excluded_eligibility:
+        description: Reports excluded at the eligibility stage.
+        range: integer
+      assessed_on_full_text:
+        description: Eligibility decisions made with the full report available.
+        range: integer
+      assessed_on_abstract_only:
+        description: >-
+          Eligibility decisions made on the abstract because no full text
+          could be obtained. A high count weakens the review and is reported
+          explicitly.
+        range: integer
+      included_with_full_text:
+        description: Included studies that were read in full text.
+        range: integer
+      included_abstract_only:
+        description: >-
+          Included studies admitted on their abstract alone, without their
+          full text.
+        range: integer
+      included_synthesis:
+        description: Studies included in the synthesis.
+        range: integer
+      full_text_route_record:
+        description: Per-route counts of how the reports' full texts were obtained.
+        multivalued: true
+        range: RetrievalRouteCount
+      exclusion_reason_title_abstract:
+        description: >-
+          Reasons records were excluded at the title/abstract stage, with
+          counts.
+        multivalued: true
+        range: ExclusionReasonCount
+      exclusion_reason_full_text:
+        description: Reasons reports were excluded at the eligibility stage, with counts.
+        multivalued: true
+        range: ExclusionReasonCount
+      screening_decision_record:
+        description: Per-decision screening audit trail for this review.
+        multivalued: true
+        range: ScreeningDecisionRecord
+      search_iteration_record:
+        description: >-
+          Search rounds executed for this review — initial queries, citation
+          hops, and related-article expansions.
+        multivalued: true
+        range: SearchIteration
+      evidence_spans:
+        description: >-
+          Evidence annotations (oa:Annotation) extracted from the included
+          sources.
+        multivalued: true
+        range: uriorcurie
+      search_query:
+        description: >-
+          A search query as executed for this review, including the database,
+          the date searched, and any filters applied. For a review over a
+          reviewer-supplied corpus these are the user's own searches, recorded
+          as provenance rather than generated.
+        multivalued: true
