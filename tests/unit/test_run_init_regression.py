@@ -1,6 +1,6 @@
 """Regression tests for ``PRISMAReviewPipeline.run()`` initialisation.
 
-Two recent bugs slipped past the unit suite because no test exercised
+Three recent bugs slipped past the unit suite because no test exercised
 ``run()`` from entry to early-return:
 
 1. ``'AcquisitionResult' object has no attribute 'strategy'`` — ``run()``
@@ -8,11 +8,14 @@ Two recent bugs slipped past the unit suite because no test exercised
 2. ``name '_ckpt_step' is not defined`` — the resumable-run state was
    referenced after merge fallout but never initialised in the surviving
    ``run()`` body.
+3. ``name 'provenance' is not defined`` — the provenance collector that
+   the result-stamping + telemetry-persistence code at the end of
+   ``run()`` reads was never created in the surviving body.
 
-Both manifested only at full pipeline execution. These tests stub
+Each bug manifested only at full pipeline execution. These tests stub
 ``_fetch_articles`` so we reach (and exit through) ``run()``'s body without
 any HTTP / LLM calls — the empty-corpus fast-return path covers the entire
-init block where both bugs lived.
+init block where every bug lived.
 """
 
 from __future__ import annotations
@@ -148,6 +151,58 @@ class TestCheckpointStateInitialised:
         # Empty-corpus fast-return doesn't trigger a save — empty list is OK.
         # The point of the test is that the callback contract doesn't crash.
         assert isinstance(result, PRISMAReviewResult)
+
+
+# ─── ProvenanceCollector initialisation ─────────────────────────────────────
+
+
+class TestProvenanceInitialised:
+    """Regression: ``run()`` constructs a ``ProvenanceCollector`` and writes
+    ``self.deps.provenance`` so the per-article DAG and the result-stamping
+    code at the end of ``run()`` see the same collector."""
+
+    @pytest.mark.asyncio
+    async def test_provenance_attached_to_deps_before_acquisition(self, empty_acq):
+        captured: dict = {}
+
+        async def recording_fetch(self, **kwargs):
+            # By the time _fetch_articles runs, deps.provenance must already
+            # be set so it inherits the same collector instance.
+            captured["deps_provenance"] = self.deps.provenance
+            return empty_acq
+
+        pipeline = _make_pipeline()
+        with patch.object(PRISMAReviewPipeline, "_fetch_articles", new=recording_fetch):
+            result = await pipeline.run(auto_confirm=True)
+
+        assert isinstance(result, PRISMAReviewResult)
+        assert captured["deps_provenance"] is not None
+        # Same instance survives until run() completes (no rebinding mid-run).
+        assert pipeline.deps.provenance is captured["deps_provenance"]
+        # And the run_configuration block was populated.
+        assert pipeline.deps.provenance.run_configuration is not None
+
+    @pytest.mark.asyncio
+    async def test_run_configuration_captures_pipeline_kwargs(self, empty_acq):
+        pipeline = _make_pipeline()
+        async def fake_fetch(self, **_):
+            return empty_acq
+
+        with patch.object(PRISMAReviewPipeline, "_fetch_articles", new=fake_fetch):
+            await pipeline.run(
+                auto_confirm=True,
+                max_plan_iterations=7,
+                output_synthesis_style="bullet_list",
+            )
+
+        rc = pipeline.deps.provenance.run_configuration
+        assert rc is not None
+        # pipeline_kwargs is a free-form dict on RunConfiguration; spot-check
+        # that the values we passed in actually round-tripped.
+        kw = rc.model_dump().get("pipeline_kwargs", {})
+        assert kw.get("auto_confirm") is True
+        assert kw.get("max_plan_iterations") == 7
+        assert kw.get("output_synthesis_style") == "bullet_list"
 
 
 # ─── _fetch_articles call shape ──────────────────────────────────────────────

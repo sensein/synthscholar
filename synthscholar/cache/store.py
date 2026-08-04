@@ -116,7 +116,7 @@ class CacheStore:
         except Exception as exc:
             raise CacheSchemaError(
                 "review_cache table not found. Run migration: "
-                "psql $PRISMA_PG_DSN -f synthscholar/cache/migrations/001_initial.sql"
+                "psql $SYNTHSCHOLAR_PG_DSN -f synthscholar/cache/migrations/001_initial.sql"
             ) from exc
         try:
             async with self._pool.connection() as conn:
@@ -124,7 +124,7 @@ class CacheStore:
         except Exception as exc:
             raise CacheSchemaError(
                 "pipeline_checkpoints table not found. Run migration: "
-                "psql $PRISMA_PG_DSN -f synthscholar/cache/migrations/003_add_pipeline_checkpoints.sql"
+                "psql $SYNTHSCHOLAR_PG_DSN -f synthscholar/cache/migrations/003_add_pipeline_checkpoints.sql"
             ) from exc
 
     # ── Lookup ────────────────────────────────────────────────────────────────
@@ -426,7 +426,7 @@ class CacheStore:
         if not self._has_embeddings:
             raise RuntimeError(
                 "Semantic review search unavailable — apply migration 004 first: "
-                "psql \"$PRISMA_PG_DSN\" -f synthscholar/cache/migrations/004_add_embeddings.sql"
+                "psql \"$SYNTHSCHOLAR_PG_DSN\" -f synthscholar/cache/migrations/004_add_embeddings.sql"
             )
         from synthscholar.embedding import embed_text
         from synthscholar.cache.article_store import _vector_literal

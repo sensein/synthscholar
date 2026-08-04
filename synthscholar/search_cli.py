@@ -37,10 +37,10 @@ from typing import Optional
 
 
 def _resolve_dsn(cli_value: str) -> str:
-    dsn = cli_value or os.environ.get("PRISMA_PG_DSN", "")
+    dsn = cli_value or os.environ.get("SYNTHSCHOLAR_PG_DSN", "")
     if not dsn:
         print(
-            "ERROR: no PostgreSQL DSN supplied. Pass --pg-dsn or set PRISMA_PG_DSN.",
+            "ERROR: no PostgreSQL DSN supplied. Pass --pg-dsn or set SYNTHSCHOLAR_PG_DSN.",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -241,7 +241,7 @@ def _build_parser() -> argparse.ArgumentParser:
     def _add_common(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("query", type=str, help="Free-text search query")
         sp.add_argument("--pg-dsn", type=str, default="",
-                        help="PostgreSQL DSN (or set PRISMA_PG_DSN env var)")
+                        help="PostgreSQL DSN (or set SYNTHSCHOLAR_PG_DSN env var)")
         sp.add_argument("--top", type=int, default=20,
                         help="Max results to return (default 20)")
         sp.add_argument("--summarize", action="store_true",

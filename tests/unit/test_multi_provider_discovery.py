@@ -173,3 +173,42 @@ class TestPublicationToArticleNoneCoercion:
         assert art.source == "doaj"
         # PMID gets a synthetic identifier so the article is still routable.
         assert art.pmid.startswith("doaj_")
+
+
+# ─── BaseOAProvider HTTP behaviour (redirect handling) ───────────────────────
+
+class TestBaseOAProviderRedirects:
+    """Regression: every OA provider's httpx client must follow redirects.
+
+    arXiv 301-redirects http→https; without ``follow_redirects=True`` the
+    request raises and the search silently returns nothing. ``httpx.Client``
+    defaults to ``follow_redirects=False`` — every BaseOAProvider subclass
+    must opt in via the base-class init.
+    """
+
+    def test_arxiv_base_uses_canonical_https(self):
+        from synthscholar.clients import ArxivProvider
+        # Hard-coded check — historical http://export.arxiv.org/api/query
+        # URL fails on the live API now (301 → https + httpx refuses to
+        # follow without follow_redirects).
+        assert ArxivProvider.BASE.startswith("https://"), (
+            f"ArxivProvider.BASE must be https://, got {ArxivProvider.BASE}"
+        )
+
+    def test_every_oa_provider_follows_redirects(self):
+        from synthscholar.clients import (
+            ArxivProvider, OpenAlexProvider, EuropePMCProvider,
+            CrossRefProvider, DOAJProvider, SemanticScholarProvider,
+            CoreProvider, UnpaywallProvider,
+        )
+        for cls in (
+            ArxivProvider, OpenAlexProvider, EuropePMCProvider,
+            CrossRefProvider, DOAJProvider, SemanticScholarProvider,
+            CoreProvider, UnpaywallProvider,
+        ):
+            p = cls()
+            assert p._session.follow_redirects is True, (
+                f"{cls.__name__}._session.follow_redirects must be True; "
+                "providers that ever change URLs (http→https) will silently "
+                "drop matches otherwise"
+            )

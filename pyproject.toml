@@ -104,7 +104,7 @@ strict = true
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 markers = [
-    "integration: requires live PostgreSQL (PRISMA_TEST_PG_DSN)",
+    "integration: requires live PostgreSQL (SYNTHSCHOLAR_TEST_PG_DSN)",
     "e2e: end-to-end tests using TestModel or fixture",
     "smoke: requires live API key (RUN_E2E=1)",
 ]

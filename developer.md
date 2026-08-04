@@ -1,4 +1,4 @@
-# Developer Documentation — PRISMA Review Agent
+# Developer Documentation — SynthScholar
 
 ## Table of Contents
 
@@ -634,7 +634,7 @@ graph TD
         IM6["PRISMAReviewResult"]
     end
 
-    subgraph L2["Layer 2 · SQLite Cache  prisma_agent_cache.db  TTL 72h"]
+    subgraph L2["Layer 2 · SQLite Cache  synthscholar_cache.db  TTL 72h"]
         DB1["ns=search   → pmid lists"]
         DB2["ns=article  → Article dicts"]
         DB3["ns=related  → related pmid lists"]
@@ -642,14 +642,14 @@ graph TD
         DB5["ns=biorxiv  → Article dicts"]
     end
 
-    subgraph L3["Layer 3 · Exported Files  prisma_results/"]
+    subgraph L3["Layer 3 · Exported Files  synthscholar_results/"]
         EX1["{slug}.md · {slug}_enhanced.md\nPRISMA 2020 report"]
         EX2["{slug}.json  full result dump"]
         EX3["{slug}.bib  BibTeX references"]
         EX4["{slug}_charting.csv · _narrative.csv · _appraisal.csv"]
     end
 
-    subgraph L4["Layer 4 · PostgreSQL  optional  PRISMA_PG_DSN"]
+    subgraph L4["Layer 4 · PostgreSQL  optional  SYNTHSCHOLAR_PG_DSN"]
         PG1["review_cache table\ncriteria_fingerprint · model_name\ncriteria_json · result_json\ncreated_at · expires_at"]
         PG2["article_store table\npmid UNIQUE · title · abstract\nfull_text · tsvector search_vector\nGIN index for full-text search"]
         PG3["pipeline_checkpoints table (feature 010)\nreview_id · stage_name · batch_index UNIQUE\nstatus · result_json JSONB · retries\nUNIQUE (review_id, stage_name, batch_index)"]
@@ -840,7 +840,7 @@ flowchart LR
 
 ### Layer 3 — Exported Files
 
-`pipeline.run()` returns `PRISMAReviewResult`. The pipeline never writes files — that is the caller's responsibility. `main.py` writes to `prisma_results/`.
+`pipeline.run()` returns `PRISMAReviewResult`. The pipeline never writes files — that is the caller's responsibility. `main.py` writes to `synthscholar_results/`.
 
 ```mermaid
 flowchart TD
@@ -850,9 +850,9 @@ flowchart TD
     RES --> JSON_CHECK{"'json' in\nexport_formats?"}
     RES --> BIB_CHECK{"'bib' in\nexport_formats?"}
 
-    MD_CHECK -->|yes| MD["to_markdown(result)\n→ prisma_results/{slug}.md"]
-    JSON_CHECK -->|yes| JS["to_json(result)\n→ prisma_results/{slug}.json"]
-    BIB_CHECK -->|yes| BT["to_bibtex(result)\n→ prisma_results/{slug}.bib"]
+    MD_CHECK -->|yes| MD["to_markdown(result)\n→ synthscholar_results/{slug}.md"]
+    JSON_CHECK -->|yes| JS["to_json(result)\n→ synthscholar_results/{slug}.json"]
+    BIB_CHECK -->|yes| BT["to_bibtex(result)\n→ synthscholar_results/{slug}.bib"]
 
     subgraph MD_CONTENT["Markdown structure"]
         MC1["Abstract  objective · counts summary"]
@@ -997,7 +997,7 @@ Together they let you reconstruct any prior review from scratch or replay it in 
 
 - **`ProvenanceCollector`** — per-run accumulator threaded through `AgentDeps.provenance`. Holds `run_configuration`, `plan_iterations`, `agent_invocations`, `search_iterations`. Stamped onto the final result via `collector.stamp(result)`.
 - **`run_traced(agent, prompt, *, deps, model, step_name, iteration_mode, ...)`** — wrapper around `agent.run()`. Captures static system prompt (`agent._system_prompts`), the user prompt as-sent, `result.usage()` (input/output tokens, requests, cache reads), `result.all_messages()` (tool calls), duration, and writes one `AgentInvocation` to `deps.provenance`. **Every `agent.run()` site in `agents.py` goes through this wrapper.** When `deps.provenance` is None or a MagicMock (in unit tests), it silently skips recording.
-- **`build_run_configuration(...)`** — snapshotted at the start of `pipeline.run()`. Records `protocol.model_dump()`, the resolved `pipeline_kwargs` (max_per_query, related_depth, biorxiv_days, output_synthesis_style, ...), env-var **presence** (never values) for `OPENROUTER_API_KEY` / `NCBI_API_KEY` / `SYNTHSCHOLAR_EMAIL` / `SEMANTIC_SCHOLAR_API_KEY` / `CORE_API_KEY` / `PRISMA_PG_DSN`, the joined `sys.argv`, and the package version from `importlib.metadata`.
+- **`build_run_configuration(...)`** — snapshotted at the start of `pipeline.run()`. Records `protocol.model_dump()`, the resolved `pipeline_kwargs` (max_per_query, related_depth, biorxiv_days, output_synthesis_style, ...), env-var **presence** (never values) for `OPENROUTER_API_KEY` / `NCBI_API_KEY` / `SYNTHSCHOLAR_EMAIL` / `SEMANTIC_SCHOLAR_API_KEY` / `CORE_API_KEY` / `SYNTHSCHOLAR_PG_DSN`, the joined `sys.argv`, and the package version from `importlib.metadata`.
 - **`PHASE_DEFAULT_MODE`** — dict mapping `step_name → IterationMode`; lets the Markdown exporter group phases without re-walking the invocations list.
 
 Plan iterations are recorded by `PRISMAReviewPipeline._resolve_plan_with_iterations()` (called from both `run()` and `_fetch_articles()`). Each operator response — `True` (approved), `False` (rejected), `""` (approved silently), or any string (feedback) — is captured with the plan snapshot, decision, generation timestamp, and model name. Search iterations are recorded inline in `run()` for each PubMed/bioRxiv/medRxiv query, each related-articles depth round, and each citation hop.
@@ -1220,7 +1220,7 @@ pipeline_checkpoints (
 );
 ```
 
-Run before first use: `psql $PRISMA_PG_DSN -f synthscholar/cache/migrations/003_add_pipeline_checkpoints.sql`
+Run before first use: `psql $SYNTHSCHOLAR_PG_DSN -f synthscholar/cache/migrations/003_add_pipeline_checkpoints.sql`
 
 ### New `ReviewProtocol` Fields
 
@@ -1399,7 +1399,7 @@ Every credential field uses the precedence **explicit constructor argument / CLI
 | `SYNTHSCHOLAR_EMAIL` | `--email` | recommended | Polite-pool contact. Used in the `User-Agent` header on every OA HTTP call and as Unpaywall's required `email=` parameter. Falls back to `NCBI_EMAIL = "tekraj@mit.edu"` if unset. |
 | `SEMANTIC_SCHOLAR_API_KEY` | `--semantic-scholar-key` | optional | Lifts Semantic Scholar rate limits in the DOI-resolver chain. |
 | `CORE_API_KEY` | `--core-key` | optional | Enables the CORE OA aggregator inside `OAFetcher.search_all()` (silent without). |
-| `PRISMA_PG_DSN` | `--pg-dsn` | optional | PostgreSQL DSN that activates the protocol-similarity result cache, the article store, and per-stage resumable checkpoints. Empty = Postgres caching disabled. |
+| `SYNTHSCHOLAR_PG_DSN` | `--pg-dsn` | optional | PostgreSQL DSN that activates the protocol-similarity result cache, the article store, and per-stage resumable checkpoints. Empty = Postgres caching disabled. |
 
 ### Pipeline Constructor Parameters
 
@@ -1447,9 +1447,9 @@ Two independent caches are exposed on the CLI:
 
 --pg-dsn DSN                     PostgreSQL DSN. Activates the protocol-similarity result cache,
                                  the article store, and per-stage resumable checkpoints. Falls
-                                 back to PRISMA_PG_DSN env var. Empty disables Postgres caching.
+                                 back to SYNTHSCHOLAR_PG_DSN env var. Empty disables Postgres caching.
 --force-refresh                  Bypass any matching cache entry and overwrite it on completion.
-                                 Only meaningful with --pg-dsn / PRISMA_PG_DSN set.
+                                 Only meaningful with --pg-dsn / SYNTHSCHOLAR_PG_DSN set.
 --cache-threshold FLOAT          Min protocol-similarity score (0.0–1.0) for a Postgres cache hit.
                                  Default 0.95.
 --cache-ttl-days N               Postgres cache TTL in days; 0 = never expire. Default 30.
@@ -1466,9 +1466,9 @@ Run the migrations under
 against your DSN before first use:
 
 ```bash
-psql "$PRISMA_PG_DSN" -f synthscholar/cache/migrations/001_initial.sql
-psql "$PRISMA_PG_DSN" -f synthscholar/cache/migrations/002_add_sharing.sql
-psql "$PRISMA_PG_DSN" -f synthscholar/cache/migrations/003_add_pipeline_checkpoints.sql
+psql "$SYNTHSCHOLAR_PG_DSN" -f synthscholar/cache/migrations/001_initial.sql
+psql "$SYNTHSCHOLAR_PG_DSN" -f synthscholar/cache/migrations/002_add_sharing.sql
+psql "$SYNTHSCHOLAR_PG_DSN" -f synthscholar/cache/migrations/003_add_pipeline_checkpoints.sql
 ```
 
 ### Running the Migration
@@ -1476,7 +1476,7 @@ psql "$PRISMA_PG_DSN" -f synthscholar/cache/migrations/003_add_pipeline_checkpoi
 Before first use, run:
 
 ```bash
-psql "$PRISMA_PG_DSN" -f synthscholar/cache/migrations/001_initial.sql
+psql "$SYNTHSCHOLAR_PG_DSN" -f synthscholar/cache/migrations/001_initial.sql
 ```
 
 This creates `review_cache` and `article_store` tables with all required indexes.

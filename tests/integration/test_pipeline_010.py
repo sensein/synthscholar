@@ -1,10 +1,10 @@
 """Integration tests for feature 010 — iterative large-review processing.
 
 These tests verify checkpoint persistence, batch resume, and synthesis chunking.
-They require a live PostgreSQL instance configured via PRISMA_TEST_PG_DSN env var.
+They require a live PostgreSQL instance configured via SYNTHSCHOLAR_TEST_PG_DSN env var.
 
 Run with:
-    PRISMA_TEST_PG_DSN=postgresql://user:pass@localhost/testdb pytest tests/integration/test_pipeline_010.py -v
+    SYNTHSCHOLAR_TEST_PG_DSN=postgresql://user:pass@localhost/testdb pytest tests/integration/test_pipeline_010.py -v
 """
 
 from __future__ import annotations
@@ -14,13 +14,13 @@ import pytest
 
 pytestmark = pytest.mark.integration
 
-PG_DSN = os.getenv("PRISMA_TEST_PG_DSN", "")
+PG_DSN = os.getenv("SYNTHSCHOLAR_TEST_PG_DSN", "")
 
 
 @pytest.fixture
 def pg_dsn():
     if not PG_DSN:
-        pytest.skip("PRISMA_TEST_PG_DSN not set — skipping integration tests")
+        pytest.skip("SYNTHSCHOLAR_TEST_PG_DSN not set — skipping integration tests")
     return PG_DSN
 
 

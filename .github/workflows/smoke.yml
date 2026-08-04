@@ -136,7 +136,7 @@ jobs:
         with:
           name: smoke-outputs
           path: |
-            prisma_results/
-            tests/**/prisma_results/
+            synthscholar_results/
+            tests/**/synthscholar_results/
           retention-days: 14
           if-no-files-found: ignore

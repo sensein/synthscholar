@@ -66,9 +66,9 @@ async def test_pipeline_json_round_trip(mock_pipeline):
 
 @pytest.mark.integration
 async def test_pipeline_cache_hit_on_second_run(minimal_protocol):
-    pg_dsn = os.getenv("PRISMA_TEST_PG_DSN", "")
+    pg_dsn = os.getenv("SYNTHSCHOLAR_TEST_PG_DSN", "")
     if not pg_dsn:
-        pytest.skip("PRISMA_TEST_PG_DSN not set")
+        pytest.skip("SYNTHSCHOLAR_TEST_PG_DSN not set")
 
     from pydantic_ai.models.test import TestModel
     from synthscholar.pipeline import PRISMAReviewPipeline

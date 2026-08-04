@@ -3,7 +3,7 @@
 -- and past review results.
 --
 -- Example:
---     psql "$PRISMA_PG_DSN" -f synthscholar/cache/migrations/004_add_embeddings.sql
+--     psql "$SYNTHSCHOLAR_PG_DSN" -f synthscholar/cache/migrations/004_add_embeddings.sql
 --
 -- Embedding dimension is 384 (matches sentence-transformers/all-MiniLM-L6-v2,
 -- the default backend in synthscholar.embedding). If you swap to a different

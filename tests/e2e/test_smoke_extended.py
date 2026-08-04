@@ -130,7 +130,7 @@ def test_cli_auth_flags_smoke(tmp_path):
         f"STDERR (tail):\n{result.stderr[-2000:]}"
     )
 
-    out_dir = tmp_path / "prisma_results"
+    out_dir = tmp_path / "synthscholar_results"
     md_files = list(out_dir.glob("*.md"))
     json_files = list(out_dir.glob("*.json"))
     assert md_files, "No .md exports produced"

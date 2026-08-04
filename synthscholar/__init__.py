@@ -1,5 +1,5 @@
 """
-PRISMA Review Agent — Pydantic AI Systematic Literature Review.
+SynthScholar — Pydantic AI Systematic Literature Review.
 
 A standalone, agent-based systematic review tool following PRISMA 2020.
 """

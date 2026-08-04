@@ -70,6 +70,23 @@ When `--pg-dsn` is set **and migration 005 is applied**, the full provenance tra
 | `--export`, `-e` | `FORMATS` | `md` | Space-separated: `md json bib ttl jsonld` |
 | `--rdf-store-path` | `PATH` | — | Write pyoxigraph Turtle store to file |
 
+## Graph Database Push (optional)
+
+Push the review's RDF (SLR Ontology + PROV-O provenance) to an external SPARQL-compatible triplestore — Oxigraph, Apache Jena Fuseki, GraphDB, Stardog, Virtuoso, etc. Each flag has a matching `PRISMA_GRAPH_DB_*` environment variable; the CLI flag overrides the env var. **Endpoint** can be supplied as a full URL (`--graph-db-endpoint`) or composed from `--graph-db-host` + `--graph-db-path`. **Auth** can be supplied as a single string (`--graph-db-auth`) or as separate `--graph-db-user` / `--graph-db-password` fields. See the [Provenance guide](guides/provenance.md#pushing-the-provenance-graph-to-an-external-graph-database) for the full reference, programmatic API, and SPARQL query examples.
+
+| Flag | Env var | Default | Description |
+|------|---------|---------|-------------|
+| `--graph-db-host` | `PRISMA_GRAPH_DB_HOST` | — | Graph DB base URL, e.g. `http://localhost:7878`. |
+| `--graph-db-path` | `PRISMA_GRAPH_DB_PATH` | `/store` | Path appended to host (`/store` for Oxigraph GSP, `/update` for SPARQL Update, etc.). |
+| `--graph-db-endpoint` | `PRISMA_GRAPH_DB_ENDPOINT` | — | Full endpoint URL — overrides host+path. |
+| `--graph-db-protocol` | `PRISMA_GRAPH_DB_PROTOCOL` | `gsp` | `gsp` (Graph Store Protocol) or `update` (SPARQL Update INSERT DATA). |
+| `--graph-db-named-graph` | `PRISMA_GRAPH_DB_NAMED_GRAPH` | — | Named graph IRI for the push. If omitted, loads the default graph. |
+| `--graph-db-user` | `PRISMA_GRAPH_DB_USER` | — | Basic-auth username (combined with `--graph-db-password`). |
+| `--graph-db-password` | `PRISMA_GRAPH_DB_PASSWORD` | — | Basic-auth password. |
+| `--graph-db-auth` | `PRISMA_GRAPH_DB_AUTH` | — | Full auth string (`user:pass` or `Bearer <token>`) — overrides `--graph-db-user`/`-password`. |
+| `--graph-db-header` | `PRISMA_GRAPH_DB_HEADERS` | — | Extra header `KEY:VALUE`. Repeat for multiple. Env-var form is `KEY:VAL;KEY2:VAL2`. |
+| `--graph-db-replace` | `PRISMA_GRAPH_DB_REPLACE` | off | Use HTTP PUT (replace named graph) instead of POST (append). GSP only. |
+
 ## Mode Arguments
 
 | Flag | Type | Default | Description |
@@ -164,7 +181,7 @@ synthscholar-search reviews    <query> [options]
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--pg-dsn` | `TEXT` | — | PostgreSQL DSN (or set `PRISMA_PG_DSN`) |
+| `--pg-dsn` | `TEXT` | — | PostgreSQL DSN (or set `SYNTHSCHOLAR_PG_DSN`) |
 | `--top` | `INT` | `20` | Max results to return |
 | `--summarize` | flag | off | Feed top-K results through the synthesis agent for a stratified summary |
 | `--summary-top` | `INT` | `15` | Articles fed to the synthesis agent when `--summarize` is set |

@@ -404,7 +404,7 @@ For audit-grade persistence (long after the request ends), enable migration 005 
 ```python
 from synthscholar.cache.store import CacheStore
 
-store = CacheStore(dsn=os.environ["PRISMA_PG_DSN"])
+store = CacheStore(dsn=os.environ["SYNTHSCHOLAR_PG_DSN"])
 await store.connect()
 trail = await store.load_telemetry(review_id="my-review-id")
 # trail["agent_invocations"]: list[dict] with full prompts + token counts
