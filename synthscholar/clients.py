@@ -1459,6 +1459,11 @@ class FullTextResolver:
             article.full_text_source = f"{src}_pdf"
         return text
 
+    # Provider name → retrieval-route slug. Only Semantic Scholar differs:
+    # its provider name is underscored, but the route recorded in provenance
+    # (and labelled in export.py / the SLR ontology) is not.
+    _ROUTE_SLUGS = {"semantic_scholar": "semanticscholar"}
+
     def _try_doi_chain(self, article: Article) -> Optional[str]:
         if not article.doi:
             return None
@@ -1471,7 +1476,8 @@ class FullTextResolver:
             if pub and pub.pdf_url:
                 text = self._download_and_parse(pub.pdf_url)
                 if text:
-                    article.full_text_source = f"{provider.name}_pdf"
+                    slug = self._ROUTE_SLUGS.get(provider.name, provider.name)
+                    article.full_text_source = f"{slug}_pdf"
                     return text
         return None
 
