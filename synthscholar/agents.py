@@ -1149,9 +1149,10 @@ Section F: Features, models, and performance
 Section G: Synthesis and reviewer notes (summarize key findings)
 
 If the prompt includes additional protocol-specific questions, answer each one
-in the custom_fields dict using the question text verbatim as the key and a
-concise extracted answer as the value. Use "Not Reported" when the article does
-not address the question.
+in the custom_fields dict with a concise extracted answer as the value. Key it
+by the question's identifier when the question starts with one ("RQ1.1 What
+groups were compared?" → "RQ1.1"), otherwise by the question text verbatim. Use
+"Not Reported" when the article does not address the question.
 """,
     retries=AGENT_VALIDATION_RETRIES,
     name="data_charter",
@@ -1395,8 +1396,19 @@ def _extract_section_text(rubric: DataChartingRubric, section_key: str, display_
             if str(getattr(rubric, f, "") or "").strip()
         ]
         return "\n".join(parts) if parts else ""
-    # Custom question — look in custom_fields
-    return rubric.custom_fields.get(display_title, "")
+    # Custom question — look in custom_fields, which is keyed by the question's
+    # id when it has one ("RQ1.1 What groups …" → "RQ1.1") and by its text
+    # otherwise, so try both before giving up.
+    if display_title in rubric.custom_fields:
+        return rubric.custom_fields[display_title]
+    from .research_questions import _split_id
+
+    qid, rest = _split_id(display_title)
+    for candidate in (qid, rest):
+        if candidate and candidate in rubric.custom_fields:
+            return rubric.custom_fields[candidate]
+    lowered = {k.strip().lower(): v for k, v in rubric.custom_fields.items()}
+    return lowered.get(display_title.strip().lower(), "")
 
 
 def _validate_format(text: str, fmt: str) -> bool:
@@ -1507,8 +1519,10 @@ async def run_data_charting(
     if charting_questions:
         q_lines = "\n".join(f"  {i+1}. {q}" for i, q in enumerate(charting_questions))
         custom_block = (
-            f"\n\nAdditional protocol-specific questions to answer in custom_fields "
-            f"(use the question text verbatim as the key):\n{q_lines}"
+            f"\n\nAdditional protocol-specific questions to answer in custom_fields.\n"
+            f"Key each answer by the question's identifier when it starts with one "
+            f"(e.g. 'RQ1.1 What groups were compared?' → key 'RQ1.1'); otherwise use "
+            f"the question text verbatim as the key:\n{q_lines}"
         )
 
     format_block = ""

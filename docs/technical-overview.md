@@ -226,7 +226,7 @@ to `AGENT_VALIDATION_RETRIES = 10` times on Pydantic validation failure
 | 3 | `rob_agent` | `RiskOfBiasResult` | Risk-of-bias assessment via the protocol-selected tool: RoB 2, ROBINS-I, Newcastle-Ottawa, or QUADAS-2. Per-domain low/some/high judgment + overall + rationale. |
 | 4 | `data_extraction_agent` | `StudyDataExtraction` | Extracts study-design, sample size, comparator, key findings, and effect sizes from the included article. |
 | 5 | `evidence_extraction_agent` | `BatchEvidenceExtraction` | Extracts grounded evidence spans (quote + claim + relevance score) from each article in batches of 5. Output feeds the synthesis layer. |
-| 6 | `data_charting_agent` | `DataChartingRubric` | Section-by-section charting (A: publication, B: study design, C: disorder cohort, D: healthy controls, E: data collection, F: features + models, G: synthesis fields) plus any custom `protocol.charting_questions`. |
+| 6 | `data_charting_agent` | `DataChartingRubric` | Section-by-section charting (A: publication, B: study design, C: disorder cohort, D: healthy controls, E: data collection, F: features + models, G: synthesis fields) plus one `custom_fields` answer per `protocol.research_questions` (keyed by `question_id`) and per `protocol.charting_questions`. |
 | 7 | `critical_appraisal_agent` | `CriticalAppraisalRubric` | Domain-level quality appraisal — defaults to four domains (Participant + Sample, Data Collection, Feature + Model, Bias + Transparency); user-override-able. |
 | 8 | `narrative_row_agent` | `PRISMANarrativeRow` | Per-article narrative row (design / sample / methods / outcomes / limitations / relevance / Q&A) for the synthesis table. |
 
@@ -560,8 +560,8 @@ provider's source-tagging surface immediately as wrong tally numbers.
 
 | Function | Output | Scope |
 |---|---|---|
-| `to_markdown(result)` | PRISMA-2020-structured Markdown paper | Full review |
-| `to_json(result)` | Pydantic `model_dump_json` | Everything |
+| `to_markdown(result)` | PRISMA-2020-structured Markdown paper, incl. the research-question appendix | Full review |
+| `to_json(result)` | Pydantic `model_dump_json` + a question-first `research_questions` block | Everything |
 | `to_jsonld(result)` | JSON-LD via SLR Ontology (PROV-O / FaBiO / BIBO / OA) | Everything |
 | `to_turtle(result)` | Turtle via SLR Ontology | Everything |
 | `to_bibtex(result)` | BibTeX entries for every included article | Bibliography only |
@@ -573,6 +573,14 @@ The Markdown path includes section **3.8 Per-{Dimension} Analysis** when
 `result.per_group_analysis` is populated, plus a Provenance / Process
 Audit section that surfaces `run_configuration`, plan iterations,
 search trail, and per-invocation token / latency telemetry.
+
+Every export also carries the protocol's **research questions**, pivoted
+question-first from the per-article `custom_fields`
+([research_questions.py](../synthscholar/research_questions.py)): an appendix in
+the Markdown, the `research_questions` block in the JSON, and
+`slr:ResearchQuestion` / `slr:ChartingQuestionAnswer` nodes in the RDF. It hangs
+off the exporters, so it applies to any review regardless of how the corpus was
+assembled, and each merge is idempotent.
 
 ---
 

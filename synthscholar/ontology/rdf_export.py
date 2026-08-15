@@ -430,6 +430,12 @@ def _build_graph(result: "PRISMAReviewResult") -> Graph:
     # ── EvidenceSpans → oa:Annotation ──
     _add_evidence_spans(g, rev_uri, result, pmid_to_uri)
 
+    # ── ResearchQuestions + per-study answers ──
+    # After the sources, which the answers link back to by PMID.
+    from synthscholar.research_questions import add_to_graph, build_index
+
+    add_to_graph(g, build_index(result), rev_uri)
+
     # ── Provenance: RunConfiguration + PlanIterations + AgentInvocations ──
     _add_provenance_block(g, rev_uri, result)
 

@@ -337,6 +337,37 @@ class ClaimEvidence(BaseModel):
 
 # ────────────────────── Protocol & Flow ────────────────────────────────
 
+class ResearchQuestion(BaseModel):
+    """A question the review sets out to answer, asked of every included study.
+
+    Part of the protocol, next to PICO and the eligibility criteria — these are
+    what the review is *for*, not an extraction detail. Each one is charted per
+    article into ``DataChartingRubric.custom_fields`` (keyed by ``question_id``
+    when it has one) and organised question-first into every export: an appendix
+    in the Markdown, the ``research_questions`` block in the JSON, and
+    ``slr:ResearchQuestion`` nodes in the RDF.
+    """
+    question_id: str = Field(
+        default="",
+        description="Short stable id, e.g. 'RQ1.1'. Groups the exports by its "
+                    "major number ('RQ1'), keys custom_fields, and addresses "
+                    "the question in RDF. Optional but strongly recommended.",
+    )
+    question: str = Field(
+        description="The question in full, as it should read in the report.",
+    )
+    theme: str = Field(
+        default="",
+        description="The group this question belongs to, e.g. 'Participants'. "
+                    "Questions sharing a theme are reported together.",
+    )
+    short_title: str = Field(
+        default="",
+        description="Section label, e.g. 'Validation strategy'. Derived from "
+                    "the question text when empty.",
+    )
+
+
 class ReviewProtocol(BaseModel):
     """PRISMA 2020 review protocol definition."""
     title: str = ""
@@ -347,6 +378,19 @@ class ReviewProtocol(BaseModel):
     pico_outcome: str = ""
     inclusion_criteria: str = ""
     exclusion_criteria: str = ""
+    # The review's own questions — specified here alongside PICO and
+    # eligibility, answered per article during charting, and reported
+    # question-first in every export.
+    research_questions: list[ResearchQuestion] = Field(
+        default_factory=list,
+        description=(
+            "The questions this review answers, each asked of every included "
+            "study. Number them (RQ1.1, RQ1.2, RQ2.1 …) and give each a theme; "
+            "the ids group the report and become the question IRIs. For a "
+            "one-off extraction detail that isn't a research question, use "
+            "charting_questions instead."
+        ),
+    )
     databases: list[str] = Field(
         default_factory=lambda: [
             "PubMed", "bioRxiv", "medRxiv",
@@ -383,7 +427,9 @@ class ReviewProtocol(BaseModel):
         description=(
             "Domain-specific questions answered per included article. "
             "Each question becomes a key in DataChartingRubric.custom_fields. "
-            "Example: ['What sequencing method was used?', 'Which diversity index was reported?']"
+            "Example: ['What sequencing method was used?', 'Which diversity index was reported?'] "
+            "For the review's actual research questions use research_questions, "
+            "which carries an id and a theme and drives the reporting."
         ),
     )
     # ── Per-group analysis configuration ────────────────────────────────────
@@ -416,6 +462,21 @@ class ReviewProtocol(BaseModel):
             "listed here fall back to default_group_questions."
         ),
     )
+
+    def charting_question_prompts(self) -> list[str]:
+        """Every question the charting agent answers per article.
+
+        The research questions first, each prefixed with its id so the agent
+        keys ``custom_fields`` by the id, then any plain ``charting_questions``
+        that aren't already covered. One list, one place to read it from.
+        """
+        prompts = [f"{rq.question_id} {rq.question}".strip()
+                   for rq in self.research_questions if rq.question.strip()]
+        seen = {p.lower() for p in prompts}
+        seen |= {rq.question.strip().lower() for rq in self.research_questions}
+        prompts += [q for q in self.charting_questions
+                    if q.strip() and q.strip().lower() not in seen]
+        return prompts
 
     @model_validator(mode="after")
     def _cap_group_questions(self) -> "ReviewProtocol":

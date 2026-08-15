@@ -1028,7 +1028,7 @@ class PRISMAReviewPipeline:
             f"Excluded (eligibility): {flow.excluded_eligibility} | "
             f"Included: {flow.included_synthesis}"
         )
-        charting_questions = list(proto.charting_questions) if proto.charting_questions else None
+        charting_questions = proto.charting_question_prompts() or None
         appraisal_domains = list(proto.appraisal_domains) if proto.appraisal_domains else None
         charting_template = proto.charting_template or default_charting_template()
         appraisal_config = proto.critical_appraisal_config or default_appraisal_config()
@@ -1898,7 +1898,7 @@ class PRISMAReviewPipeline:
                 grade_assessments[outcome] = result
 
         # 15. Charting, appraisal, narrative, grounding, document sections
-        charting_questions = list(proto.charting_questions) if proto.charting_questions else None
+        charting_questions = proto.charting_question_prompts() or None
         charting_template = proto.charting_template or default_charting_template()
         appraisal_config = proto.critical_appraisal_config or default_appraisal_config()
         data_charting_rubrics = []
@@ -2205,7 +2205,7 @@ def _resolve_section_config(protocol: ReviewProtocol) -> list[tuple[str, str, st
     # Append custom charting_questions not already covered
     covered_titles = {e["title"].lower() for e in entries}
     covered_keys = {e["key"] for e in entries}
-    for i, question in enumerate(protocol.charting_questions):
+    for i, question in enumerate(protocol.charting_question_prompts()):
         q_key = question[:20]
         if question.lower() not in covered_titles and q_key not in covered_keys:
             entries.append({"key": q_key, "title": question, "format": "descriptive", "order": 100 + i})
