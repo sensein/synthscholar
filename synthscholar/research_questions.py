@@ -22,7 +22,7 @@ So every export pivots them:
   (question text, theme, and every study's answer with its source id / pmid /
   title / year).
 * **RDF** (:func:`add_to_graph`) — a ``slr:ResearchQuestion`` node per question
-  under a stable IRI, linked to the review (``slr:research_question``) and to
+  under a stable IRI, linked to the review (``slr:has_research_question``) and to
   each answer (``slr:has_answer`` / ``slr:answers_question`` /
   ``slr:about_source``), so a question is queryable without string-matching an
   id inside a literal.
@@ -440,7 +440,7 @@ def add_to_graph(g: "Graph", index: dict[str, Any], review_uri: "URIRef | None" 
             g.add((qnode, DCT.title, Literal(q["short_title"])))
         if q["theme"]:
             g.add((qnode, SLR.theme, Literal(q["theme"])))
-        g.add((review, SLR.research_question, qnode))
+        g.add((review, SLR.has_research_question, qnode))
 
         for a in q["answers"]:
             ans = BNode()

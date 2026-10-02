@@ -24,7 +24,7 @@ loosely follows [SemVer](https://semver.org/spec/v2.0.0.html) during the
     theme, and each answer with its `source_id` / `pmid` / title / year.
   - `to_turtle` / `to_jsonld` — a `slr:ResearchQuestion` per question under a
     stable IRI (`<review-iri>/question/RQ1.1`), linked from the review by
-    `slr:research_question` and to each `slr:ChartingQuestionAnswer` by
+    `slr:has_research_question` and to each `slr:ChartingQuestionAnswer` by
     `slr:has_answer` / `slr:answers_question` / `slr:about_source`, so a
     question is queryable without string-matching an id inside a literal.
 

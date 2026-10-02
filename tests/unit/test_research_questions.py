@@ -211,6 +211,31 @@ def test_turtle_carries_queryable_question_nodes(charted):
         ("p1", "Five-fold CV."), ("p2", "Five-fold CV.")]
 
 
+def test_review_links_its_questions(charted):
+    rdflib = pytest.importorskip("rdflib")
+    g = rdflib.Graph()
+    g.parse(data=to_turtle(charted), format="turtle")
+    linked = set(g.objects(None, rdflib.URIRef(SLR + "has_research_question")))
+    typed = set(g.subjects(rdflib.RDF.type, rdflib.URIRef(SLR + "ResearchQuestion")))
+    assert linked and linked == typed
+    # slr:research_question stays the review's question text, never a node
+    assert all(isinstance(o, rdflib.Literal)
+               for o in g.objects(None, rdflib.URIRef(SLR + "research_question")))
+
+
+def test_every_slr_term_exported_is_declared_in_the_ontology(charted):
+    rdflib = pytest.importorskip("rdflib")
+    from pathlib import Path
+
+    import synthscholar
+    owl = Path(synthscholar.__file__).parent / "ontology" / "slr_ontology.owl.ttl"
+    declared = set(rdflib.Graph().parse(owl).subjects())
+    g = rdflib.Graph()
+    g.parse(data=to_turtle(charted), format="turtle")
+    used = set(g.predicates()) | set(g.objects(None, rdflib.RDF.type))
+    assert not sorted(str(u) for u in used if str(u).startswith(SLR) and u not in declared)
+
+
 def test_question_iri_is_stable_under_the_review(charted):
     rdflib = pytest.importorskip("rdflib")
     g = rdflib.Graph()
