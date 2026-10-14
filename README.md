@@ -6,7 +6,15 @@
 A multi-agent system for automated, PRISMA-2020-guided systematic literature reviews.  
   
 **[Documentation](https://github.com/sensein/synthscholar/tree/main/docs)** · [Source](https://github.com/sensein/synthscholar) · [Issues](https://github.com/sensein/synthscholar/issues)  
-  
+
+> [!IMPORTANT]
+> **SynthScholar has moved from a standalone application to an agent skill-based implementation.**
+>
+> The latest version, with expanded capabilities, updated workflows, and ongoing development, is available in the **[SynthScholar Agent Skill](https://github.com/sensein/agent_skills/tree/main/skills/synthscholar)**.
+>
+> Please use the skill-based implementation for the latest features, improvements, and documentation. This repository contains the earlier standalone implementation.
+
+
 ---  
 ## What's included  
   
